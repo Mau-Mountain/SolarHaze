@@ -1,19 +1,12 @@
 import React, { useMemo, useState } from 'react'
 import { canonicalTrackKey } from '../utils/trackIdentity'
+import { useI18n } from '../i18n'
 import {
   HeartIcon,
   DownloadIcon,
   MusicNoteIcon,
   FolderIcon
 } from './SolarIcons'
-
-const HOME_FILTERS = [
-  { id: 'all', label: 'Todo' },
-  { id: 'music', label: 'Música' },
-  { id: 'favorites', label: 'Favoritos' },
-  { id: 'artists', label: 'Artistas' },
-  { id: 'albums', label: 'Álbumes' }
-]
 
 /**
  * HomeDashboardView — Inicio estilo Spotify adaptado a Liquid Gel (exacto a Propuesta 01):
@@ -40,7 +33,19 @@ export default function HomeDashboardView({
   onPrewarm,
   onCancelPrewarm
 }) {
+  const { t } = useI18n()
   const [filter, setFilter] = useState('all')
+
+  const homeFilters = useMemo(
+    () => [
+      { id: 'all', label: t('home_filter_all') },
+      { id: 'music', label: t('home_filter_music') },
+      { id: 'favorites', label: t('home_filter_favorites') },
+      { id: 'artists', label: t('home_filter_artists') },
+      { id: 'albums', label: t('home_filter_albums') }
+    ],
+    [t]
+  )
 
   // Deduplicar pistas recientes ("Vuelve a escuchar") mezclando historial + top + favoritos + descubrimiento
   const recentTracks = useMemo(() => {
@@ -109,14 +114,14 @@ export default function HomeDashboardView({
     const tiles = [
       {
         id: 'favs',
-        title: 'Canciones que te gustan',
+        title: t('home_tile_liked'),
         kind: 'heart',
         onClick: () => onNavigateView('favorites'),
         onPlay: () => favorites.length && onPlayAll(favorites)
       },
       {
         id: 'discover',
-        title: discover?.tracks?.length ? discover.title || 'Descubrimiento semanal' : 'Playlist de Spotify',
+        title: discover?.tracks?.length ? discover.title || t('home_tile_discover_default') : t('home_tile_spotify_playlist'),
         cover: discover?.cover || discover?.tracks?.[0]?.cover || null,
         kind: 'discover',
         onClick: () => onNavigateView('discover'),
@@ -172,7 +177,7 @@ export default function HomeDashboardView({
     // Descargas Offline
     tiles.push({
       id: 'downloads',
-      title: 'Descargas Offline',
+      title: t('home_tile_downloads'),
       kind: 'download',
       onClick: () => onNavigateView('downloads'),
       onPlay: () => downloads.length && onPlayAll(downloads)
@@ -207,7 +212,8 @@ export default function HomeDashboardView({
     onPlayAll,
     onPlayTrack,
     onArtistClick,
-    onAlbumClick
+    onAlbumClick,
+    t
   ])
 
   const showQuick = filter === 'all' || filter === 'music'
@@ -220,7 +226,7 @@ export default function HomeDashboardView({
     <div className="sh-animate-view flex flex-col gap-5 pb-4">
       {/* Chips de filtro superiores estilo Spotify en Liquid Glass */}
       <div className="flex flex-wrap items-center gap-2">
-        {HOME_FILTERS.map((f) => {
+        {homeFilters.map((f) => {
           const active = filter === f.id
           return (
             <button
@@ -304,14 +310,14 @@ export default function HomeDashboardView({
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <h2 className="text-[18px] font-black tracking-[-0.02em] text-white">
-              Vuelve a escuchar
+              {t('home_section_recent')}
             </h2>
             <button
               type="button"
               onClick={() => onNavigateView('history')}
               className="text-[12px] font-bold text-white/70 hover:text-white bg-transparent border-none cursor-pointer transition-colors"
             >
-              Mostrar todo
+              {t('home_show_all')}
             </button>
           </div>
 
@@ -375,14 +381,14 @@ export default function HomeDashboardView({
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <h2 className="text-[18px] font-black tracking-[-0.02em] text-white">
-              Canciones que te gustan ({favorites.length})
+              {t('home_section_liked_count', { count: favorites.length })}
             </h2>
             <button
               type="button"
               onClick={() => onNavigateView('favorites')}
               className="text-[12px] font-bold text-white/70 hover:text-white bg-transparent border-none cursor-pointer"
             >
-              Ver lista completa
+              {t('home_view_full_list')}
             </button>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -416,14 +422,14 @@ export default function HomeDashboardView({
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <h2 className="text-[18px] font-black tracking-[-0.02em] text-white">
-              Tus artistas frecuentes
+              {t('home_section_artists')}
             </h2>
             <button
               type="button"
               onClick={() => onNavigateView('artists')}
               className="text-[12px] font-bold text-white/70 hover:text-white bg-transparent border-none cursor-pointer transition-colors"
             >
-              Ver todos
+              {t('home_view_all')}
             </button>
           </div>
 
@@ -455,7 +461,7 @@ export default function HomeDashboardView({
                 </div>
                 <div className="min-w-0 w-full">
                   <p className="text-[13px] font-extrabold text-white truncate">{art.name}</p>
-                  <p className="text-[11px] text-white/62 mt-0.5">Artista</p>
+                  <p className="text-[11px] text-white/62 mt-0.5">{t('home_label_artist')}</p>
                 </div>
               </button>
             ))}
@@ -468,14 +474,14 @@ export default function HomeDashboardView({
         <section className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <h2 className="text-[18px] font-black tracking-[-0.02em] text-white">
-              Tus álbumes
+              {t('home_section_albums')}
             </h2>
             <button
               type="button"
               onClick={() => onNavigateView('albums')}
               className="text-[12px] font-bold text-white/70 hover:text-white bg-transparent border-none cursor-pointer"
             >
-              Ver todos
+              {t('home_view_all')}
             </button>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">

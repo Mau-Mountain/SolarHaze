@@ -38,11 +38,13 @@ export const solarApi = {
   getDiscoverWeekly: (customUrl = null) =>
     tauriInvoke('get_discover_weekly', { customUrl }),
   getUserPreferences: () => tauriInvoke('get_user_preferences'),
-  updateUserPreferences: (discoverPlaylistUrl, youtubeRegion, lyricsLang) =>
+  updateUserPreferences: (discoverPlaylistUrl, youtubeRegion, lyricsLang, uiLang = 'auto', resolvedLang = null) =>
     tauriInvoke('update_user_preferences', {
       discoverPlaylistUrl,
       youtubeRegion,
-      lyricsLang
+      lyricsLang,
+      uiLang,
+      resolvedLang
     }),
   checkForUpdates: () => tauriInvoke('check_for_updates'),
   installAppUpdate: () => tauriInvoke('install_app_update'),

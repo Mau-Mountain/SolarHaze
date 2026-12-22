@@ -1,4 +1,5 @@
 import React from 'react'
+import { useI18n } from '../i18n'
 import {
   HomeIcon,
   SparkleIcon,
@@ -24,15 +25,16 @@ export default function SidebarNav({
   isScanning,
   counts = {}
 }) {
+  const { t } = useI18n()
   const navItems = [
-    { id: 'home', label: 'Inicio', icon: (act) => <HomeIcon size={16} filled={act} /> },
-    { id: 'discover', label: 'Descubrimiento', icon: () => <SparkleIcon size={16} /> },
-    { id: 'library', label: 'Canciones', count: counts.local, icon: () => <MusicNoteIcon size={16} /> },
-    { id: 'favorites', label: 'Favoritos', count: counts.favorites, icon: (act) => <HeartIcon size={15} active={false} solidWhite={false} /> },
-    { id: 'artists', label: 'Artistas', icon: () => <ArtistUserIcon size={16} /> },
-    { id: 'albums', label: 'Álbumes', icon: () => <AlbumDiscIcon size={16} /> },
-    { id: 'history', label: 'Historial', icon: () => <ClockIcon size={16} /> },
-    { id: 'downloads', label: 'Descargas', count: counts.downloads, icon: () => <DownloadIcon size={15} /> }
+    { id: 'home', label: t('sb_home'), icon: (act) => <HomeIcon size={16} filled={act} /> },
+    { id: 'discover', label: t('sb_discover'), icon: () => <SparkleIcon size={16} /> },
+    { id: 'library', label: t('sb_songs'), count: counts.local, icon: () => <MusicNoteIcon size={16} /> },
+    { id: 'favorites', label: t('sb_favorites'), count: counts.favorites, icon: () => <HeartIcon size={15} active={false} solidWhite={false} /> },
+    { id: 'artists', label: t('sb_artists'), icon: () => <ArtistUserIcon size={16} /> },
+    { id: 'albums', label: t('sb_albums'), icon: () => <AlbumDiscIcon size={16} /> },
+    { id: 'history', label: t('sb_history'), icon: () => <ClockIcon size={16} /> },
+    { id: 'downloads', label: t('sb_downloads'), count: counts.downloads, icon: () => <DownloadIcon size={15} /> }
   ]
 
   return (
@@ -75,14 +77,14 @@ export default function SidebarNav({
       <div className="mt-2.5 pt-2.5 border-t border-white/15 flex-1 min-h-0 flex flex-col">
         <div className="flex items-center justify-between px-[10px] mb-2">
           <span className="text-[10px] font-bold tracking-[0.12em] uppercase text-white/55">
-            Carpetas
+            {t('sb_folders')}
           </span>
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={onRescanFolders}
               disabled={isScanning}
-              title="Re-escanear carpetas locales"
+              title={t('sb_rescan_folders')}
               className="w-5 h-5 rounded-full bg-white/10 hover:bg-white/24 text-white/85 flex items-center justify-center cursor-pointer border-none disabled:opacity-40"
             >
               <span className={isScanning ? 'animate-spin inline-flex' : 'inline-flex'}>
@@ -92,7 +94,7 @@ export default function SidebarNav({
             <button
               type="button"
               onClick={onAddFolder}
-              title="Añadir carpeta de música"
+              title={t('sb_add_folder_title')}
               className="w-5 h-5 rounded-full bg-white/14 hover:bg-white/28 text-white flex items-center justify-center cursor-pointer border-none"
             >
               <PlusIcon size={11} />
@@ -108,7 +110,7 @@ export default function SidebarNav({
               className="px-3 py-2.5 rounded-[10px] border border-dashed border-white/25 bg-white/5 hover:bg-white/12 text-[11.5px] text-white/75 text-left cursor-pointer flex items-center gap-2"
             >
               <PlusIcon size={12} />
-              <span>Añadir carpeta local</span>
+              <span>{t('sb_add_local_folder')}</span>
             </button>
           ) : (
             folders.map((folder) => {

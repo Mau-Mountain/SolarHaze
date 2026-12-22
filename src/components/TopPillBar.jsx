@@ -16,11 +16,13 @@ import {
   WinCloseIcon
 } from './SolarIcons'
 import { solarApi } from '../api/solarApi'
+import { useI18n } from '../i18n'
 
 /**
  * Controles de ventana nativos estilo Windows 11 pegados arriba a la derecha (46×36 px, SVG nítido).
  */
 export function NativeWindowControls() {
+  const { t } = useI18n()
   const [maximized, setMaximized] = useState(false)
 
   useEffect(() => {
@@ -47,8 +49,8 @@ export function NativeWindowControls() {
       <button
         type="button"
         onClick={() => solarApi.minimize()}
-        title="Minimizar"
-        aria-label="Minimizar"
+        title={t('win_minimize')}
+        aria-label={t('win_minimize')}
         className="w-[46px] h-[36px] flex items-center justify-center bg-transparent hover:bg-white/14 active:bg-white/22 text-white/90 hover:text-white border-none cursor-pointer transition-colors"
       >
         <WinMinimizeIcon />
@@ -56,8 +58,8 @@ export function NativeWindowControls() {
       <button
         type="button"
         onClick={handleToggleMax}
-        title={maximized ? 'Restaurar' : 'Maximizar'}
-        aria-label={maximized ? 'Restaurar' : 'Maximizar'}
+        title={maximized ? t('win_restore') : t('win_maximize')}
+        aria-label={maximized ? t('win_restore') : t('win_maximize')}
         className="w-[46px] h-[36px] flex items-center justify-center bg-transparent hover:bg-white/14 active:bg-white/22 text-white/90 hover:text-white border-none cursor-pointer transition-colors"
       >
         {maximized ? <WinRestoreIcon /> : <WinMaximizeIcon />}
@@ -65,8 +67,8 @@ export function NativeWindowControls() {
       <button
         type="button"
         onClick={() => solarApi.close()}
-        title="Cerrar"
-        aria-label="Cerrar"
+        title={t('win_close')}
+        aria-label={t('win_close')}
         className="w-[46px] h-[36px] flex items-center justify-center bg-transparent hover:bg-[#e81123] active:bg-[#c50f1f] text-white/90 hover:text-white border-none cursor-pointer transition-colors"
       >
         <WinCloseIcon />
@@ -95,6 +97,7 @@ export default function TopPillBar({
   isUpdatingApp = false,
   onTriggerUpdate
 }) {
+  const { t } = useI18n()
   const searchRef = useRef(null)
 
   const bindGlint = (ref) => ({
@@ -135,8 +138,8 @@ export default function TopPillBar({
             type="button"
             disabled={!canGoBack}
             onClick={onGoBack}
-            title="Atrás"
-            aria-label="Atrás"
+            title={t('nav_back')}
+            aria-label={t('nav_back')}
             className="w-[32px] h-[32px] rounded-full bg-white/[0.11] hover:bg-white/[0.22] disabled:opacity-35 disabled:cursor-default border border-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
           >
             <ChevronLeftIcon size={15} />
@@ -145,8 +148,8 @@ export default function TopPillBar({
             type="button"
             disabled={!canGoForward}
             onClick={onGoForward}
-            title="Adelante"
-            aria-label="Adelante"
+            title={t('nav_forward')}
+            aria-label={t('nav_forward')}
             className="w-[32px] h-[32px] rounded-full bg-white/[0.11] hover:bg-white/[0.22] disabled:opacity-35 disabled:cursor-default border border-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
           >
             <ChevronRightIcon size={15} />
@@ -159,8 +162,8 @@ export default function TopPillBar({
         <button
           type="button"
           onClick={onGoHome}
-          title="Inicio"
-          aria-label="Inicio"
+          title={t('nav_home')}
+          aria-label={t('nav_home')}
           className={`w-[38px] h-[38px] rounded-full flex items-center justify-center border cursor-pointer transition-all duration-200 ${
             isHome
               ? 'sh-nav-active border-white/80'
@@ -184,7 +187,7 @@ export default function TopPillBar({
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="¿Qué quieres reproducir?"
+            placeholder={t('search_placeholder')}
             className="flex-1 bg-transparent border-none text-[13px] text-white placeholder:text-white/75 font-medium"
           />
           {searchQuery ? (
@@ -192,7 +195,7 @@ export default function TopPillBar({
               type="button"
               onClick={() => onSearchChange('')}
               className="w-5 h-5 rounded-full bg-white/18 hover:bg-white/32 text-white flex items-center justify-center cursor-pointer border-none"
-              title="Limpiar búsqueda"
+              title={t('search_clear')}
             >
               <CloseIcon size={11} />
             </button>
@@ -200,7 +203,7 @@ export default function TopPillBar({
             <button
               type="button"
               onClick={onOpenDiscover}
-              title="Explorar Descubrimiento Semanal"
+              title={t('discover_explore')}
               className="pl-2.5 border-l border-white/20 text-white/72 hover:text-white bg-transparent border-t-0 border-r-0 border-b-0 flex items-center justify-center cursor-pointer transition-colors"
             >
               <FilterLinesIcon size={15} />
@@ -218,8 +221,8 @@ export default function TopPillBar({
             onClick={() => onTriggerUpdate?.()}
             title={
               isUpdatingApp
-                ? updateProgress?.message || 'Instalando actualización...'
-                : `Nueva versión v${updateInfo.latest_version} disponible en GitHub — clic para actualizar`
+                ? updateProgress?.message || t('update_pill_title_busy')
+                : t('update_pill_title_ready', { version: updateInfo.latest_version })
             }
             className="h-[34px] px-3 rounded-full flex items-center gap-1.5 text-[11.5px] font-extrabold text-white cursor-pointer transition-all border border-emerald-300/55 bg-emerald-500/25 hover:bg-emerald-500/40 shadow-[0_0_16px_rgba(52,211,153,0.35)] disabled:opacity-80"
           >
@@ -227,9 +230,9 @@ export default function TopPillBar({
             <span className="whitespace-nowrap">
               {isUpdatingApp
                 ? updateProgress?.stage === 'downloading'
-                  ? `Actualizando ${Math.round(updateProgress.percent || 0)}%`
-                  : 'Instalando...'
-                : `Actualizar v${updateInfo.latest_version}`}
+                  ? t('update_pill_downloading', { pct: Math.round(updateProgress.percent || 0) })
+                  : t('update_pill_installing')
+                : t('update_pill_available', { version: updateInfo.latest_version })}
             </span>
           </button>
         )}
@@ -237,8 +240,8 @@ export default function TopPillBar({
           type="button"
           disabled={isRefreshing}
           onClick={(e) => onRefreshApp?.(e)}
-          title="Actualizar biblioteca, inicio y conexiones (Shift+clic para recarga total)"
-          aria-label="Actualizar"
+          title={t('refresh_title')}
+          aria-label={t('refresh_aria')}
           className={`w-[34px] h-[34px] rounded-full flex items-center justify-center border cursor-pointer transition-all disabled:opacity-65 ${
             isRefreshing
               ? 'sh-nav-active border-white/80'
@@ -252,8 +255,8 @@ export default function TopPillBar({
         <button
           type="button"
           onClick={onOpenSettings}
-          title="Ajustes y Diagnóstico"
-          aria-label="Ajustes"
+          title={t('settings_title')}
+          aria-label={t('settings_aria')}
           className={`w-[34px] h-[34px] rounded-full flex items-center justify-center border cursor-pointer transition-all ${
             isSettings
               ? 'sh-nav-active border-white/80'

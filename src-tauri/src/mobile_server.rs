@@ -546,6 +546,7 @@ struct LyricsQuery {
     artist: Option<String>,
     duration: Option<f64>,
     translate: Option<String>,
+    lang: Option<String>,
     t: Option<String>,
 }
 
@@ -591,6 +592,26 @@ async fn serve_ca_cert(State(state): State<MobileAppState>) -> impl IntoResponse
         .unwrap()
 }
 
+fn prefers_spanish(headers: &HeaderMap, state: &MobileAppState) -> bool {
+    if let Ok(g) = state.desktop_state.read() {
+        if let Some(ref lang) = g.ui_lang {
+            let low = lang.trim().to_lowercase();
+            if low == "es" {
+                return true;
+            }
+            if low == "en" {
+                return false;
+            }
+        }
+    }
+    if let Some(al) = headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()) {
+        if let Some(first) = al.split(',').next() {
+            return first.trim().to_lowercase().starts_with("es");
+        }
+    }
+    state.yt.current_language() == "es"
+}
+
 /// Página móvil limpia (100 % SVG, cero emojis) para instalar el certificado CA local UNA sola vez
 /// y abrir https://solarhaze.local:5281 con candado HTTPS real y modo app a pantalla completa.
 async fn serve_cert_setup_page(
@@ -599,6 +620,7 @@ async fn serve_cert_setup_page(
     Query(q): Query<TokenQuery>,
 ) -> impl IntoResponse {
     let tok = q.t.as_deref().unwrap_or(&state.token);
+    let is_es = prefers_spanish(&headers, &state);
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -610,13 +632,48 @@ async fn serve_cert_setup_page(
         if state.https_port > 0 { state.https_port } else { 5281 },
         urlencoding::encode(tok)
     );
+    let (html_lang, page_title, heading, subtitle, dl_btn, android_h, android_s1, android_s2, android_s3, ios_h, ios_s1, ios_s2, open_btn, footer) = if is_es {
+        (
+            "es",
+            "Activar HTTPS Seguro · SolarHaze",
+            "Activar HTTPS Seguro",
+            "Instala el certificado privado de tu PC <b>una sola vez</b> para eliminar el aviso “No seguro” y poder instalar SolarHaze a pantalla completa.",
+            "1. Descargar Certificado SolarHaze (.crt)",
+            "En Android (Chrome)",
+            "Abre <b>Ajustes → Seguridad y privacidad → Más ajustes de seguridad → Encriptación y credenciales</b>.",
+            "Toca <b>Instalar certificado → Certificado de CA</b> (acepta “Instalar de todos modos”) y elige <b>SolarHaze-CA.crt</b>.",
+            "Vuelve aquí y pulsa el botón verde de abajo.",
+            "En iPhone / iPad (Safari)",
+            "Acepta el perfil descargado → <b>Ajustes → Perfil descargado → Instalar</b>.",
+            "Ve a <b>Ajustes → General → Información → Confianza en certificados</b> y activa <b>SolarHaze Local Root CA</b>.",
+            "2. Abrir SolarHaze Seguro (HTTPS)",
+            "100 % local en tu Wi-Fi · TLS 1.3 · Sin servidores externos.",
+        )
+    } else {
+        (
+            "en",
+            "Enable Secure HTTPS · SolarHaze",
+            "Enable Secure HTTPS",
+            "Install your PC's private certificate <b>just once</b> to remove the “Not Secure” warning and install SolarHaze fullscreen.",
+            "1. Download SolarHaze Certificate (.crt)",
+            "On Android (Chrome)",
+            "Open <b>Settings → Security &amp; privacy → More security settings → Encryption &amp; credentials</b>.",
+            "Tap <b>Install a certificate → CA certificate</b> (accept “Install anyway”) and pick <b>SolarHaze-CA.crt</b>.",
+            "Return here and tap the green button below.",
+            "On iPhone / iPad (Safari)",
+            "Allow the downloaded profile → <b>Settings → Profile Downloaded → Install</b>.",
+            "Go to <b>Settings → General → About → Certificate Trust Settings</b> and enable <b>SolarHaze Local Root CA</b>.",
+            "2. Open Secure SolarHaze (HTTPS)",
+            "100% local on your Wi-Fi · TLS 1.3 · No external servers.",
+        )
+    };
     let html = format!(
         r##"<!doctype html>
-<html lang="es">
+<html lang="{html_lang}">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-<title>Activar HTTPS Seguro · SolarHaze</title>
+<title>{page_title}</title>
 <style>
   * {{ box-sizing: border-box; }}
   body {{
@@ -659,34 +716,34 @@ async fn serve_cert_setup_page(
     <div class="badge">
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.6-3 8.5-7 10-4-1.5-7-5.4-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
     </div>
-    <h1>Activar HTTPS Seguro</h1>
-    <p class="sub">Instala el certificado privado de tu PC <b>una sola vez</b> para eliminar el aviso “No seguro” y poder instalar SolarHaze a pantalla completa.</p>
+    <h1>{heading}</h1>
+    <p class="sub">{subtitle}</p>
 
     <a class="btn btn-primary" href="/ca.crt">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5v10.5m0 0l-4-4m4 4l4-4M5.5 19.5h13"/></svg>
-      <span>1. Descargar Certificado SolarHaze (.crt)</span>
+      <span>{dl_btn}</span>
     </a>
 
     <div class="steps">
-      <h2>En Android (Chrome)</h2>
+      <h2>{android_h}</h2>
       <ol>
-        <li>Abre <b>Ajustes → Seguridad y privacidad → Más ajustes de seguridad → Encriptación y credenciales</b>.</li>
-        <li>Toca <b>Instalar certificado → Certificado de CA</b> (acepta “Instalar de todos modos”) y elige <b>SolarHaze-CA.crt</b>.</li>
-        <li>Vuelve aquí y pulsa el botón verde de abajo.</li>
+        <li>{android_s1}</li>
+        <li>{android_s2}</li>
+        <li>{android_s3}</li>
       </ol>
-      <h2 style="margin-top:12px;">En iPhone / iPad (Safari)</h2>
+      <h2 style="margin-top:12px;">{ios_h}</h2>
       <ol>
-        <li>Acepta el perfil descargado → <b>Ajustes → Perfil descargado → Instalar</b>.</li>
-        <li>Ve a <b>Ajustes → General → Información → Confianza en certificados</b> y activa <b>SolarHaze Local Root CA</b>.</li>
+        <li>{ios_s1}</li>
+        <li>{ios_s2}</li>
       </ol>
     </div>
 
     <a class="btn btn-https" href="{https_target}">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-      <span>2. Abrir SolarHaze Seguro (HTTPS)</span>
+      <span>{open_btn}</span>
     </a>
 
-    <p class="small">100 % local en tu Wi-Fi · TLS 1.3 · Sin servidores externos.</p>
+    <p class="small">{footer}</p>
   </div>
 </body>
 </html>"##
@@ -700,7 +757,7 @@ async fn serve_manifest(
 ) -> impl IntoResponse {
     let tok = q.t.unwrap_or_else(|| state.token.clone());
     let manifest = json!({
-        "name": "SolarHaze Móvil",
+        "name": "SolarHaze",
         "short_name": "SolarHaze",
         "start_url": format!("/?t={tok}"),
         "display": "standalone",
@@ -740,9 +797,15 @@ async fn serve_index(
     Query(q): Query<TokenQuery>,
 ) -> impl IntoResponse {
     if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        let is_es = prefers_spanish(&headers, &state);
+        let (title, msg) = if is_es {
+            ("SolarHaze Móvil", "Escanea el código QR desde SolarHaze en tu PC para autorizar este dispositivo.")
+        } else {
+            ("SolarHaze Mobile", "Scan the QR code from SolarHaze on your PC to authorize this device.")
+        };
         return (
             StatusCode::UNAUTHORIZED,
-            Html("<!doctype html><html><body style='background:#091b2c;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:24px;'><div><h2>SolarHaze Móvil</h2><p>Escanea el código QR desde SolarHaze en tu PC para autorizar este dispositivo.</p></div></body></html>".to_string()),
+            Html(format!("<!doctype html><html><body style='background:#091b2c;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:24px;'><div><h2>{title}</h2><p>{msg}</p></div></body></html>")),
         )
             .into_response();
     }
@@ -902,13 +965,32 @@ async fn api_lyrics(
     };
     let mut translated = None;
     if q.translate.as_deref() == Some("1") && !lyr.lines.is_empty() {
+        let target_lang = q
+            .lang
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+            .map(|s| s.to_lowercase())
+            .or_else(|| {
+                state
+                    .desktop_state
+                    .read()
+                    .ok()
+                    .and_then(|g| g.lyrics_lang.clone())
+                    .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("auto"))
+            })
+            .or_else(|| {
+                let p = state.db.get_user_preferences();
+                (!p.lyrics_lang.eq_ignore_ascii_case("auto")).then_some(p.lyrics_lang)
+            })
+            .unwrap_or_else(|| state.yt.current_language());
         let key = format!("{}::{}", artist.to_lowercase(), title.to_lowercase());
         translated = lyrics::translate_and_romanize_lyrics(
             &state.yt.client,
             &state.db,
             &key,
             &lyr.lines,
-            "es",
+            &target_lang,
         )
         .await
         .ok();

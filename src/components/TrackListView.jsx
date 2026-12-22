@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react'
+import { useI18n } from '../i18n'
 import {
   PlayIcon,
   ShuffleIcon,
@@ -33,7 +34,8 @@ function TrackRow({
   onDownload,
   onArtistClick,
   onPrewarm,
-  onCancelPrewarm
+  onCancelPrewarm,
+  t
 }) {
   return (
     <div
@@ -119,7 +121,7 @@ function TrackRow({
           className={`w-[24px] h-[24px] flex items-center justify-center bg-transparent border-none cursor-pointer transition-all hover:scale-110 ${
             isFavorite ? 'opacity-100' : 'text-white/30 hover:text-white/90 opacity-60 group-hover:opacity-100'
           }`}
-          title={isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+          title={isFavorite ? t('track_fav_remove') : t('track_fav_add')}
         >
           <HeartIcon active={isFavorite} size={14} />
         </button>
@@ -135,7 +137,7 @@ function TrackRow({
             className={`w-[24px] h-[24px] flex items-center justify-center bg-transparent border-none cursor-pointer transition-all hover:scale-110 ${
               isDownloaded ? 'opacity-100' : 'text-white/30 hover:text-white/90 opacity-0 group-hover:opacity-100'
             }`}
-            title={isDownloaded ? 'Descargada offline (0 ms)' : 'Descargar offline'}
+            title={isDownloaded ? t('track_dl_done') : t('track_dl_action')}
           >
             <DownloadIcon downloaded={isDownloaded} spinning={isDownloading} size={14} />
           </button>
@@ -183,6 +185,7 @@ export default function TrackListView({
   savedPlaylistUrl = '',
   onSavePlaylistUrl
 }) {
+  const { t } = useI18n()
   const [localFilter, setLocalFilter] = useState('')
   const [searchFilter, setSearchFilter] = useState('all')
   const [visibleLimit, setVisibleLimit] = useState(120)
@@ -198,30 +201,30 @@ export default function TrackListView({
   const directoryArtists = useMemo(() => {
     if (mode !== 'artists') return []
     const map = new Map()
-    for (const t of allLocalTracks) {
-      const name = t.artist || 'Artista Desconocido'
-      const cur = map.get(name) || { name, count: 0, cover: t.cover }
+    for (const tr of allLocalTracks) {
+      const name = tr.artist || t('home_label_artist')
+      const cur = map.get(name) || { name, count: 0, cover: tr.cover }
       cur.count += 1
-      if (!cur.cover && t.cover) cur.cover = t.cover
+      if (!cur.cover && tr.cover) cur.cover = tr.cover
       map.set(name, cur)
     }
     return [...map.values()].sort((a, b) => b.count - a.count)
-  }, [mode, allLocalTracks])
+  }, [mode, allLocalTracks, t])
 
   const directoryAlbums = useMemo(() => {
     if (mode !== 'albums') return []
     const map = new Map()
-    for (const t of allLocalTracks) {
-      const alb = t.album || 'Sin Álbum'
-      const key = `${alb}::${t.artist}`
-      const cur = map.get(key) || { title: alb, artist: t.artist, count: 0, cover: t.cover, tracks: [] }
+    for (const tr of allLocalTracks) {
+      const alb = tr.album || t('albums_unknown')
+      const key = `${alb}::${tr.artist}`
+      const cur = map.get(key) || { title: alb, artist: tr.artist, count: 0, cover: tr.cover, tracks: [] }
       cur.count += 1
-      if (!cur.cover && t.cover) cur.cover = t.cover
-      cur.tracks.push(t)
+      if (!cur.cover && tr.cover) cur.cover = tr.cover
+      cur.tracks.push(tr)
       map.set(key, cur)
     }
     return [...map.values()].sort((a, b) => b.count - a.count)
-  }, [mode, allLocalTracks])
+  }, [mode, allLocalTracks, t])
 
   const filteredTracks = useMemo(() => {
     const q = localFilter.trim().toLowerCase()
@@ -239,12 +242,12 @@ export default function TrackListView({
     return (
       <div className="sh-animate-view flex flex-col gap-5 pb-4">
         <div>
-          <span className="sh-stamp">BIBLIOTECA</span>
+          <span className="sh-stamp">{t('artists_stamp')}</span>
           <h1 className="text-[28px] font-black tracking-[-0.03em] text-white mt-1.5">
-            Artistas ({directoryArtists.length})
+            {t('artists_heading', { count: directoryArtists.length })}
           </h1>
           <p className="text-[12.5px] text-white/70 mt-0.5">
-            Pulsa cualquier artista para ver su perfil completo, biografía y 30 canciones populares.
+            {t('artists_sub')}
           </p>
         </div>
 
@@ -267,7 +270,7 @@ export default function TrackListView({
               </div>
               <div className="w-full">
                 <p className="text-[12.5px] font-bold text-white truncate">{art.name}</p>
-                <p className="text-[11px] text-white/60">{art.count} temas</p>
+                <p className="text-[11px] text-white/60">{t('artists_tracks_count', { count: art.count })}</p>
               </div>
             </button>
           ))}
@@ -281,9 +284,9 @@ export default function TrackListView({
     return (
       <div className="sh-animate-view flex flex-col gap-5 pb-4">
         <div>
-          <span className="sh-stamp">DISCOGRAFÍA</span>
+          <span className="sh-stamp">{t('albums_stamp')}</span>
           <h1 className="text-[28px] font-black tracking-[-0.03em] text-white mt-1.5">
-            Álbumes ({directoryAlbums.length})
+            {t('albums_heading', { count: directoryAlbums.length })}
           </h1>
         </div>
 
@@ -323,22 +326,22 @@ export default function TrackListView({
     const albumsList = searchBundle?.online_albums || []
 
     const pills = [
-      { id: 'all', label: 'Todo' },
-      { id: 'songs', label: `Canciones (${localList.length + onlineList.length})` },
-      { id: 'artists', label: `Artistas (${artistsList.length})` },
-      { id: 'albums', label: `Álbumes (${albumsList.length})` }
+      { id: 'all', label: t('search_tab_all') },
+      { id: 'songs', label: t('search_tab_songs', { count: localList.length + onlineList.length }) },
+      { id: 'artists', label: t('search_tab_artists', { count: artistsList.length }) },
+      { id: 'albums', label: t('search_tab_albums', { count: albumsList.length }) }
     ]
 
     return (
       <div className="sh-animate-view flex flex-col gap-5 pb-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <span className="sh-stamp">BÚSQUEDA HÍBRIDA</span>
+            <span className="sh-stamp">{t('search_stamp')}</span>
             <h1 className="text-[28px] font-black tracking-[-0.03em] text-white mt-1.5">
-              Resultados: &ldquo;{searchQuery}&rdquo;
+              {t('search_results_for', { query: searchQuery })}
             </h1>
             <p className="text-[12px] text-white/70 mt-0.5">
-              {localList.length} en tu biblioteca · {onlineList.length} online · {artistsList.length} artistas
+              {t('search_summary', { local: localList.length, online: onlineList.length, artists: artistsList.length })}
             </p>
           </div>
           <div className="flex items-center gap-1 p-1 rounded-full bg-black/20 border border-white/24">
@@ -362,14 +365,14 @@ export default function TrackListView({
         {isLoadingList ? (
           <div className="py-16 flex flex-col items-center gap-3 text-white/75">
             <span className="w-7 h-7 rounded-full border-2 border-white/25 border-t-[#7DD3FC] animate-spin" />
-            <span className="text-[13px] font-semibold">Buscando en biblioteca y YouTube Music...</span>
+            <span className="text-[13px] font-semibold">{t('search_loading')}</span>
           </div>
         ) : (
           <>
             {(searchFilter === 'all' || searchFilter === 'artists') && artistsList.length > 0 && (
               <section>
                 <h3 className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#7DD3FC] mb-2.5">
-                  Artistas
+                  {t('search_sec_artists')}
                 </h3>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(138px,1fr))] gap-3">
                   {artistsList.map((art) => (
@@ -389,7 +392,7 @@ export default function TrackListView({
                         )}
                       </div>
                       <p className="text-[12.5px] font-bold text-white truncate w-full">{art.name}</p>
-                      <span className="text-[10.5px] text-white/60">Artista</span>
+                      <span className="text-[10.5px] text-white/60">{t('home_label_artist')}</span>
                     </button>
                   ))}
                 </div>
@@ -399,7 +402,7 @@ export default function TrackListView({
             {(searchFilter === 'all' || searchFilter === 'albums') && albumsList.length > 0 && (
               <section>
                 <h3 className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#7DD3FC] mb-2.5">
-                  Álbumes
+                  {t('search_sec_albums')}
                 </h3>
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(142px,1fr))] gap-3">
                   {albumsList.map((alb) => (
@@ -429,21 +432,22 @@ export default function TrackListView({
             {(searchFilter === 'all' || searchFilter === 'songs') && localList.length > 0 && (
               <section>
                 <h3 className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-emerald-300 mb-1.5">
-                  En tu Biblioteca ({localList.length})
+                  {t('search_sec_local', { count: localList.length })}
                 </h3>
                 <div className="flex flex-col gap-[3px]">
-                  {localList.map((t, i) => (
+                  {localList.map((tr, i) => (
                     <TrackRow
-                      key={t.id}
-                      track={t}
+                      key={tr.id}
+                      track={tr}
                       index={i}
-                      isCurrent={currentTrack?.id === t.id}
+                      isCurrent={currentTrack?.id === tr.id}
                       isPlaying={isPlaying}
-                      isFavorite={isTrackFavorite ? isTrackFavorite(t) : favoriteIds?.has(t.id)}
+                      isFavorite={isTrackFavorite ? isTrackFavorite(tr) : favoriteIds?.has(tr.id)}
                       isDownloaded
-                      onPlay={() => onPlayTrack(t, localList, i)}
+                      onPlay={() => onPlayTrack(tr, localList, i)}
                       onToggleFavorite={onToggleFavorite}
                       onArtistClick={onArtistClick}
+                      t={t}
                     />
                   ))}
                 </div>
@@ -453,25 +457,26 @@ export default function TrackListView({
             {(searchFilter === 'all' || searchFilter === 'songs') && onlineList.length > 0 && (
               <section>
                 <h3 className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#7DD3FC] mb-1.5">
-                  Canciones Online ({onlineList.length})
+                  {t('search_sec_online', { count: onlineList.length })}
                 </h3>
                 <div className="flex flex-col gap-[3px]">
-                  {onlineList.map((t, i) => (
+                  {onlineList.map((tr, i) => (
                     <TrackRow
-                      key={t.id}
-                      track={t}
+                      key={tr.id}
+                      track={tr}
                       index={i}
-                      isCurrent={currentTrack?.id === t.id}
+                      isCurrent={currentTrack?.id === tr.id}
                       isPlaying={isPlaying}
-                      isFavorite={isTrackFavorite ? isTrackFavorite(t) : favoriteIds?.has(t.id)}
-                      isDownloaded={isTrackDownloaded(t)}
-                      isDownloading={downloadingIds?.has(t.id)}
-                      onPlay={() => onPlayTrack(t, onlineList, i)}
+                      isFavorite={isTrackFavorite ? isTrackFavorite(tr) : favoriteIds?.has(tr.id)}
+                      isDownloaded={isTrackDownloaded(tr)}
+                      isDownloading={downloadingIds?.has(tr.id)}
+                      onPlay={() => onPlayTrack(tr, onlineList, i)}
                       onToggleFavorite={onToggleFavorite}
                       onDownload={onDownload}
                       onArtistClick={onArtistClick}
                       onPrewarm={onPrewarm}
                       onCancelPrewarm={onCancelPrewarm}
+                      t={t}
                     />
                   ))}
                 </div>
@@ -530,10 +535,10 @@ export default function TrackListView({
           <p className="text-[12.5px] text-white/80 mt-[3px] mb-[12px] truncate">
             {currentTrack && mode === 'discover' ? (
               <>
-                Sonando: <strong className="text-white">{currentTrack.title}</strong> · {currentTrack.artist} · {tracks.length} temas
+                {t('track_now_playing_inline')} <strong className="text-white">{currentTrack.title}</strong> · {currentTrack.artist} · {t('track_themes_count', { count: tracks.length })}
               </>
             ) : (
-              subtitle || `${tracks.length} canciones`
+              subtitle || t('track_songs_count', { count: tracks.length })
             )}
           </p>
 
@@ -542,7 +547,7 @@ export default function TrackListView({
               type="button"
               disabled={filteredTracks.length === 0}
               onClick={() => onPlayAll?.(filteredTracks)}
-              title="Reproducir"
+              title={t('btn_play')}
               className="sh-play-orb w-[44px] h-[44px] disabled:opacity-45"
             >
               <PlayIcon size={18} />
@@ -555,7 +560,7 @@ export default function TrackListView({
               className="sh-pill-btn px-[15px] py-[7px] text-[12px] font-bold disabled:opacity-45"
             >
               <ShuffleIcon size={14} />
-              <span>Aleatorio</span>
+              <span>{t('btn_shuffle')}</span>
             </button>
 
             {mode === 'discover' && (
@@ -565,7 +570,7 @@ export default function TrackListView({
                 className="sh-pill-btn px-[15px] py-[7px] text-[12px] font-bold"
               >
                 <RefreshIcon size={13} />
-                <span>Actualizar</span>
+                <span>{t('btn_refresh')}</span>
               </button>
             )}
 
@@ -577,7 +582,7 @@ export default function TrackListView({
                   setLocalFilter(e.target.value)
                   setVisibleLimit(120)
                 }}
-                placeholder="Filtrar lista..."
+                placeholder={t('filter_placeholder')}
                 className="ml-auto px-3.5 py-1.5 rounded-full text-[12px] text-white placeholder:text-white/60 bg-black/20 border border-white/28 w-44"
               />
             )}
@@ -589,15 +594,15 @@ export default function TrackListView({
       {isLoadingList ? (
         <div className="py-16 flex flex-col items-center gap-3 text-white/75">
           <span className="w-7 h-7 rounded-full border-2 border-white/25 border-t-[#7DD3FC] animate-spin" />
-          <span className="text-[13px] font-semibold">Cargando canciones...</span>
+          <span className="text-[13px] font-semibold">{t('loading_tracks')}</span>
         </div>
       ) : shownTracks.length === 0 ? (
         mode === 'discover' && !localFilter.trim() ? (
           <div className="py-10 px-6 text-center rounded-[22px] bg-white/[0.07] border border-white/18 flex flex-col items-center gap-3.5 max-w-xl mx-auto">
-            <span className="sh-stamp">SPOTIFY PLAYLIST</span>
-            <p className="text-[17px] font-black text-white">Conecta cualquier playlist pública de Spotify</p>
+            <span className="sh-stamp">{t('discover_onboard_stamp')}</span>
+            <p className="text-[17px] font-black text-white">{t('discover_onboard_title')}</p>
             <p className="text-[12.5px] text-white/70 leading-relaxed max-w-md">
-              Pega el enlace de tu <strong>Descubrimiento Semanal</strong> o cualquier playlist pública de Spotify. Se guardará en tu equipo para cargarse automáticamente.
+              {t('discover_onboard_desc')}
             </p>
             <form
               onSubmit={(e) => {
@@ -615,18 +620,18 @@ export default function TrackListView({
                 className="flex-1 px-4 py-2.5 rounded-full text-[12.5px] bg-black/28 border border-white/25 text-white placeholder:text-white/50"
               />
               <button type="submit" className="sh-pill-btn px-5 py-2.5 text-[12px] font-bold justify-center">
-                Guardar y cargar
+                {t('discover_onboard_btn')}
               </button>
             </form>
             <p className="text-[11px] text-white/50">
-              También puedes cambiar o quitar esta playlist en cualquier momento desde Ajustes.
+              {t('discover_onboard_note')}
             </p>
           </div>
         ) : (
           <div className="py-16 text-center rounded-[20px] bg-white/[0.06] border border-white/15">
-            <p className="text-[15px] font-bold text-white/90">No hay pistas aquí todavía</p>
+            <p className="text-[15px] font-bold text-white/90">{t('empty_tracks_title')}</p>
             <p className="text-[12px] text-white/60 mt-1">
-              Explora Descubrimiento, busca online o añade una carpeta local.
+              {t('empty_tracks_sub')}
             </p>
           </div>
         )
@@ -648,6 +653,7 @@ export default function TrackListView({
               onArtistClick={onArtistClick}
               onPrewarm={onPrewarm}
               onCancelPrewarm={onCancelPrewarm}
+              t={t}
             />
           ))}
 
@@ -657,7 +663,7 @@ export default function TrackListView({
               onClick={() => setVisibleLimit((v) => v + 150)}
               className="sh-pill-btn mx-auto mt-3 px-6 py-2 text-[12px] font-bold"
             >
-              Mostrar más ({filteredTracks.length - visibleLimit} restantes)
+              {t('show_more', { count: filteredTracks.length - visibleLimit })}
             </button>
           )}
         </div>

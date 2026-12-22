@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { solarApi } from '../api/solarApi'
 import { MusicNoteIcon, RefreshIcon } from './SolarIcons'
+import { useI18n } from '../i18n'
 
 function fmtDur(sec) {
   if (!sec || isNaN(sec) || sec <= 0) return ''
@@ -24,6 +25,7 @@ export default function NowPlayingPanel({
   onSelectSource,
   onResetSource
 }) {
+  const { t, effectiveLyricsLang } = useI18n()
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
   const [sourceCandidates, setSourceCandidates] = useState([])
   const [loadingSources, setLoadingSources] = useState(false)
@@ -98,10 +100,10 @@ export default function NowPlayingPanel({
       <div className="flex-1 min-h-0 overflow-y-auto p-[14px] flex flex-col gap-[11px]">
       <div className="flex items-center justify-between">
         <span className="text-[10.5px] font-extrabold tracking-[0.1em] uppercase text-white/65">
-          Sonando Ahora
+          {t('np_title')}
         </span>
         {isPlaying && (
-          <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#4ade80]" title="Reproduciendo" />
+          <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#4ade80]" title={t('np_playing')} />
         )}
       </div>
 
@@ -116,9 +118,9 @@ export default function NowPlayingPanel({
           >
             <MusicNoteIcon size={38} />
           </div>
-          <p className="text-[13px] font-bold text-white/85">Elige una canción</p>
+          <p className="text-[13px] font-bold text-white/85">{t('np_empty_title')}</p>
           <p className="text-[11.5px] text-white/55 leading-snug">
-            Haz clic en cualquier pista para reproducir al instante.
+            {t('np_empty_sub')}
           </p>
         </div>
       ) : (
@@ -126,7 +128,7 @@ export default function NowPlayingPanel({
           {/* Carátula cuadrada 20px-rounded */}
           <div
             onClick={onOpenFullscreen}
-            title="Abrir modo pantalla completa"
+            title={t('np_open_fullscreen')}
             className="group relative w-full aspect-square rounded-[20px] overflow-hidden cursor-pointer shrink-0 transition-transform duration-300 hover:scale-[1.015]"
             style={{
               border: '1.5px solid rgba(255,255,255,0.48)',
@@ -152,7 +154,7 @@ export default function NowPlayingPanel({
             )}
             <div className="absolute inset-0 bg-black/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
               <span className="px-3 py-1 rounded-full bg-white/25 backdrop-blur-md border border-white/50 text-[11px] font-bold text-white">
-                Pantalla completa
+                {t('np_fullscreen')}
               </span>
             </div>
           </div>
@@ -192,7 +194,7 @@ export default function NowPlayingPanel({
             <div className="truncate">
               <span className="text-white/55">VEL:</span>{' '}
               <span className="text-emerald-300 font-bold">
-                {isLoading ? 'Cargando...' : streamMeta ? `${streamMeta.elapsed_ms} ms` : '0 ms'}
+                {isLoading ? t('np_loading') : streamMeta ? `${streamMeta.elapsed_ms} ms` : '0 ms'}
               </span>
             </div>
           </div>
@@ -224,7 +226,7 @@ export default function NowPlayingPanel({
               <button
                 type="button"
                 onClick={handleToggleSourcePicker}
-                title="Elegir otra versión oficial o re-buscar el audio correcto"
+                title={t('np_source_picker_title')}
                 className={`w-full py-1.5 px-2.5 rounded-[10px] border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                   sourcePickerOpen
                     ? 'bg-sky-400/25 border-sky-300/50 text-white'
@@ -232,14 +234,14 @@ export default function NowPlayingPanel({
                 }`}
               >
                 <RefreshIcon size={11} />
-                <span>{sourcePickerOpen ? 'Cerrar fuentes' : '¿Audio incorrecto? Cambiar fuente'}</span>
+                <span>{sourcePickerOpen ? t('np_source_close') : t('np_source_wrong')}</span>
               </button>
 
               {sourcePickerOpen && (
                 <div className="p-2 rounded-[12px] bg-black/40 border border-white/18 flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-[9.5px] font-extrabold uppercase tracking-wider text-[#7DD3FC]">
-                      Fuentes disponibles
+                      {t('np_sources_available')}
                     </span>
                     <button
                       type="button"
@@ -247,17 +249,17 @@ export default function NowPlayingPanel({
                       onClick={handleResetAuto}
                       className="px-2 py-0.5 rounded-full bg-white/12 hover:bg-white/22 text-[9.5px] font-bold text-white border-none cursor-pointer"
                     >
-                      {switchingSourceId === '__auto__' ? 'Buscando…' : 'Auto-rebuscar'}
+                      {switchingSourceId === '__auto__' ? t('np_sources_searching') : t('np_sources_auto')}
                     </button>
                   </div>
 
                   {loadingSources ? (
                     <div className="py-3 text-center text-[10.5px] text-white/65">
-                      Buscando pistas oficiales…
+                      {t('np_sources_loading')}
                     </div>
                   ) : sourceCandidates.length === 0 ? (
                     <div className="py-2 text-center text-[10.5px] text-white/55">
-                      Sin alternativas encontradas
+                      {t('np_sources_none')}
                     </div>
                   ) : (
                     <div className="max-h-[185px] overflow-y-auto flex flex-col gap-1 pr-0.5">
@@ -286,10 +288,10 @@ export default function NowPlayingPanel({
                                     : 'bg-amber-400/20 text-amber-200'
                                 }`}
                               >
-                                {isOfficial ? 'YTM Oficial' : 'YouTube'}
+                                {isOfficial ? t('np_source_ytm_official') : 'YouTube'}
                               </span>
                               <span className="text-[9.5px] font-mono text-white/60">
-                                {isActive ? 'ACTIVA' : dur}
+                                {isActive ? t('np_source_active') : dur}
                               </span>
                             </div>
                             <p className="text-[10.5px] font-bold leading-tight truncate mt-0.5">
@@ -318,13 +320,13 @@ export default function NowPlayingPanel({
             className="mt-auto p-[10px] rounded-[12px] bg-white/[0.08] hover:bg-white/[0.15] border border-white/18 text-left cursor-pointer transition-colors"
           >
             <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#7DD3FC] mb-1">
-              <span>{translationMode !== 'off' ? 'LETRAS · ES' : 'LETRAS'}</span>
+              <span>{translationMode !== 'off' ? t('np_lyrics_lang', { code: (effectiveLyricsLang || 'en').toUpperCase() }) : t('np_lyrics')}</span>
               <span className="text-white/55 font-normal normal-case">{lyrics?.source?.split(' ')[0] || 'LRCLIB'}</span>
             </div>
             <p className="text-[11.5px] font-semibold text-white/92 leading-snug line-clamp-2">
               {activeLine?.text ||
                 lyrics?.plain?.split('\n').find((l) => l.trim()) ||
-                'Ver letras sincronizadas'}
+                t('np_lyrics_open')}
             </p>
             {activeTranslated?.translation &&
               activeTranslated.translation.toLowerCase() !== (activeLine?.text || '').toLowerCase() && (

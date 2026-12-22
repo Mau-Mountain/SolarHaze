@@ -208,6 +208,8 @@ pub async fn fetch_artist_profile(
         .to_string();
 
     let client = yt.client.clone();
+    let pref_lang = yt.current_language();
+    let is_es = pref_lang == "es";
     let name_for_deezer = clean.clone();
     let name_for_wiki = clean.clone();
 
@@ -244,7 +246,13 @@ pub async fn fetch_artist_profile(
                 .get("nb_fan")
                 .and_then(|n| n.as_u64())
                 .filter(|&n| n > 0)
-                .map(|n| format!("{} seguidores", format_thousands(n)));
+                .map(|n| {
+                    if is_es {
+                        format!("{} seguidores", format_thousands(n))
+                    } else {
+                        format!("{} fans", format_thousands(n))
+                    }
+                });
 
             let mut top_tracks: Vec<Track> = Vec::new();
             if let Some(aid) = artist_id {
@@ -315,7 +323,8 @@ pub async fn fetch_artist_profile(
             if title_cased != name_for_wiki {
                 candidates.push(title_cased);
             }
-            for lang in ["es", "en"] {
+            let wiki_langs = if is_es { ["es", "en"] } else { ["en", "es"] };
+            for lang in wiki_langs {
                 for cand in &candidates {
                     let url = format!(
                         "https://{lang}.wikipedia.org/api/rest_v1/page/summary/{}",

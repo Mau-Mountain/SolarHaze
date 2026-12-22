@@ -33,6 +33,7 @@ pub struct YouTubeEngine {
     visitor_id: Arc<Mutex<Option<(String, Instant)>>>,
     in_flight_prefetch: Arc<Mutex<HashSet<String>>>,
     region: Arc<RwLock<String>>,
+    hl: Arc<RwLock<String>>,
 }
 
 impl YouTubeEngine {
@@ -43,6 +44,7 @@ impl YouTubeEngine {
             visitor_id: Arc::new(Mutex::new(None)),
             in_flight_prefetch: Arc::new(Mutex::new(HashSet::new())),
             region: Arc::new(RwLock::new("US".to_string())),
+            hl: Arc::new(RwLock::new("en".to_string())),
         }
     }
 
@@ -66,6 +68,24 @@ impl YouTubeEngine {
             .read()
             .map(|g| g.clone())
             .unwrap_or_else(|_| "US".to_string())
+    }
+
+    pub fn set_language(&self, lang: &str) {
+        let clean = if lang.trim().to_lowercase().starts_with("es") {
+            "es".to_string()
+        } else {
+            "en".to_string()
+        };
+        if let Ok(mut g) = self.hl.write() {
+            *g = clean;
+        }
+    }
+
+    pub fn current_language(&self) -> String {
+        self.hl
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "en".to_string())
     }
 
     pub async fn warm_visitor_id(&self) {
@@ -200,12 +220,13 @@ impl YouTubeEngine {
         }
 
         let region = self.current_region();
+        let hl = self.current_language();
         let mut payload = json!({
             "context": {
                 "client": {
                     "clientName": "WEB_REMIX",
                     "clientVersion": "1.20250305.01.00",
-                    "hl": "es",
+                    "hl": hl,
                     "gl": region
                 }
             },
@@ -305,12 +326,13 @@ impl YouTubeEngine {
     /// Búsqueda de respaldo en YouTube Web estándar (para pistas indie o re-subidas que no están en YTM Songs)
     pub async fn search_youtube_web(&self, query: &str) -> Result<Vec<Track>, String> {
         let region = self.current_region();
+        let hl = self.current_language();
         let payload = json!({
             "context": {
                 "client": {
                     "clientName": "WEB",
                     "clientVersion": "2.20250305.00.00",
-                    "hl": "es",
+                    "hl": hl,
                     "gl": region
                 }
             },

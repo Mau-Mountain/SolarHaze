@@ -16,34 +16,66 @@ import FullscreenMirage from './components/FullscreenMirage'
 import MobileConnectModal from './components/MobileConnectModal'
 import DiscordSettingsCard from './components/DiscordSettingsCard'
 import { HeartIcon, RefreshIcon, PlusIcon, DownloadIcon, CheckIcon } from './components/SolarIcons'
+import {
+  I18nProvider,
+  useI18n,
+  detectDeviceLanguage,
+  resolveUiLanguage,
+  getTargetLanguageName
+} from './i18n'
 
-const YOUTUBE_REGIONS = [
-  { code: 'US', label: 'Global / Estados Unidos (US)' },
-  { code: 'CL', label: 'Chile (CL)' },
-  { code: 'MX', label: 'México (MX)' },
-  { code: 'ES', label: 'España (ES)' },
-  { code: 'AR', label: 'Argentina (AR)' },
-  { code: 'CO', label: 'Colombia (CO)' },
-  { code: 'PE', label: 'Perú (PE)' },
-  { code: 'BR', label: 'Brasil (BR)' },
-  { code: 'JP', label: 'Japón (JP)' },
-  { code: 'GB', label: 'Reino Unido (GB)' },
-  { code: 'DE', label: 'Alemania (DE)' },
-  { code: 'FR', label: 'Francia (FR)' }
-]
+const YOUTUBE_REGIONS = {
+  es: [
+    { code: 'US', label: 'Global / Estados Unidos (US)' },
+    { code: 'CL', label: 'Chile (CL)' },
+    { code: 'MX', label: 'México (MX)' },
+    { code: 'ES', label: 'España (ES)' },
+    { code: 'AR', label: 'Argentina (AR)' },
+    { code: 'CO', label: 'Colombia (CO)' },
+    { code: 'PE', label: 'Perú (PE)' },
+    { code: 'BR', label: 'Brasil (BR)' },
+    { code: 'JP', label: 'Japón (JP)' },
+    { code: 'GB', label: 'Reino Unido (GB)' },
+    { code: 'DE', label: 'Alemania (DE)' },
+    { code: 'FR', label: 'Francia (FR)' }
+  ],
+  en: [
+    { code: 'US', label: 'Global / United States (US)' },
+    { code: 'GB', label: 'United Kingdom (GB)' },
+    { code: 'CL', label: 'Chile (CL)' },
+    { code: 'MX', label: 'Mexico (MX)' },
+    { code: 'ES', label: 'Spain (ES)' },
+    { code: 'AR', label: 'Argentina (AR)' },
+    { code: 'CO', label: 'Colombia (CO)' },
+    { code: 'PE', label: 'Peru (PE)' },
+    { code: 'BR', label: 'Brazil (BR)' },
+    { code: 'JP', label: 'Japan (JP)' },
+    { code: 'DE', label: 'Germany (DE)' },
+    { code: 'FR', label: 'France (FR)' }
+  ]
+}
 
-const LYRICS_LANGUAGES = [
-  { code: 'es', label: 'Español (es)' },
-  { code: 'en', label: 'Inglés (en)' },
-  { code: 'pt', label: 'Portugués (pt)' },
-  { code: 'fr', label: 'Francés (fr)' },
-  { code: 'de', label: 'Alemán (de)' },
-  { code: 'it', label: 'Italiano (it)' },
-  { code: 'ja', label: 'Japonés (ja)' }
-]
+const LYRICS_TARGET_CODES = ['es', 'en', 'pt', 'fr', 'de', 'it', 'ja']
 
 export default function App() {
-  const player = useSolarPlayer()
+  const [uiLang, setUiLang] = useState(() => localStorage.getItem('solarhaze-ui-lang') || 'auto')
+  const [lyricsLang, setLyricsLang] = useState(() => localStorage.getItem('solarhaze-lyrics-lang') || 'auto')
+
+  return (
+    <I18nProvider uiLangSetting={uiLang} lyricsLangSetting={lyricsLang}>
+      <SolarHazeApp
+        uiLang={uiLang}
+        setUiLang={setUiLang}
+        lyricsLang={lyricsLang}
+        setLyricsLang={setLyricsLang}
+      />
+    </I18nProvider>
+  )
+}
+
+function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
+  const { lang, effectiveLyricsLang, t } = useI18n()
+  const player = useSolarPlayer(t)
 
   const [liteMode, setLiteMode] = useState(() => localStorage.getItem('solarhaze-lite') === '1')
   const [activeView, setActiveView] = useState('home')
@@ -64,7 +96,6 @@ export default function App() {
   const [isLoadingDiscover, setIsLoadingDiscover] = useState(false)
   const [customPlaylistUrl, setCustomPlaylistUrl] = useState('')
   const [youtubeRegion, setYoutubeRegion] = useState('US')
-  const [lyricsLang, setLyricsLang] = useState('es')
   const [userPrefs, setUserPrefs] = useState(null)
   const [isSavingPrefs, setIsSavingPrefs] = useState(false)
 
@@ -177,11 +208,13 @@ export default function App() {
       const favs = await solarApi.getFavorites()
       if (favs) setFavorites(favs)
       refreshMetrics()
-      showToast(added > 0 ? `Importados ${added} Me Gusta de Aura Player` : 'Tus Me Gusta de Aura Player ya están sincronizados')
+      showToast(
+        added > 0 ? t('toast_aura_imported', { count: added }) : t('toast_aura_synced')
+      )
     } catch (err) {
-      showToast(`Error importando favoritos: ${String(err)}`)
+      showToast(t('toast_aura_err', { err: String(err) }))
     }
-  }, [refreshMetrics, showToast])
+  }, [refreshMetrics, showToast, t])
 
   const loadLibraryData = useCallback(async () => {
     if (!isTauriEnv()) return
@@ -210,32 +243,45 @@ export default function App() {
         const res = await solarApi.getDiscoverWeekly(customUrl)
         if (res) {
           setDiscover(res)
-          if (customUrl) showToast('Playlist de Spotify actualizada')
+          if (customUrl) showToast(t('toast_sp_updated'))
         }
       } catch (err) {
-        showToast(typeof err === 'string' && err.length < 110 ? err : 'No se pudo cargar la playlist de Spotify')
+        showToast(typeof err === 'string' && err.length < 110 ? err : t('toast_sp_err'))
       } finally {
         setIsLoadingDiscover(false)
       }
     },
-    [showToast]
+    [showToast, t]
   )
 
   const handleSaveUserPreferences = useCallback(
-    async ({ playlistUrl, region, lang, openDiscover = false } = {}) => {
+    async ({ playlistUrl, region, lang: nextLyricsArg, uiLang: nextUiArg, openDiscover = false } = {}) => {
       if (!isTauriEnv()) return
       setIsSavingPrefs(true)
       try {
         const nextUrl = (playlistUrl !== undefined ? playlistUrl : customPlaylistUrl).trim()
         const nextRegion = region || youtubeRegion
-        const nextLang = lang || lyricsLang
-        const saved = await solarApi.updateUserPreferences(nextUrl, nextRegion, nextLang)
+        const nextLyrics = nextLyricsArg || lyricsLang
+        const nextUi = nextUiArg || uiLang
+        const resolved = resolveUiLanguage(nextUi)
+        const saved = await solarApi.updateUserPreferences(
+          nextUrl,
+          nextRegion,
+          nextLyrics,
+          nextUi,
+          resolved
+        )
         if (saved) {
           setUserPrefs(saved)
           setCustomPlaylistUrl(saved.discover_playlist_url || '')
           setYoutubeRegion(saved.youtube_region || 'US')
-          setLyricsLang(saved.lyrics_lang || 'es')
-          if (saved.lyrics_lang !== lyricsLang) {
+          const savedLyrics = saved.lyrics_lang || 'auto'
+          const savedUi = saved.ui_lang || 'auto'
+          setLyricsLang(savedLyrics)
+          setUiLang(savedUi)
+          localStorage.setItem('solarhaze-lyrics-lang', savedLyrics)
+          localStorage.setItem('solarhaze-ui-lang', savedUi)
+          if (savedLyrics !== lyricsLang || savedUi !== uiLang) {
             translatedKeyRef.current = ''
             setTranslatedLyrics(null)
           }
@@ -245,15 +291,15 @@ export default function App() {
               navigateTo('discover')
             }
           }
-          showToast('Preferencias guardadas')
+          showToast(t('toast_prefs_saved'))
         }
       } catch (err) {
-        showToast(`Error guardando preferencias: ${String(err)}`)
+        showToast(t('toast_prefs_err', { err: String(err) }))
       } finally {
         setIsSavingPrefs(false)
       }
     },
-    [customPlaylistUrl, youtubeRegion, lyricsLang, loadDiscover, navigateTo, showToast]
+    [customPlaylistUrl, youtubeRegion, lyricsLang, uiLang, setLyricsLang, setUiLang, loadDiscover, navigateTo, showToast, t]
   )
 
   const handleCheckUpdates = useCallback(
@@ -267,20 +313,20 @@ export default function App() {
           if (!silent) {
             showToast(
               info.update_available
-                ? `Nueva versión v${info.latest_version} disponible`
-                : `Ya tienes la última versión (v${info.current_version})`
+                ? t('toast_upd_new', { version: info.latest_version })
+                : t('toast_upd_latest', { version: info.current_version })
             )
           }
         }
         return info
       } catch (err) {
-        if (!silent) showToast(`No se pudo comprobar actualizaciones: ${String(err)}`)
+        if (!silent) showToast(t('toast_upd_check_err', { err: String(err) }))
         return null
       } finally {
         setIsCheckingUpdate(false)
       }
     },
-    [isCheckingUpdate, showToast]
+    [isCheckingUpdate, showToast, t]
   )
 
   const handleInstallUpdate = useCallback(async () => {
@@ -291,22 +337,22 @@ export default function App() {
       percent: 0,
       downloaded_bytes: 0,
       total_bytes: 0,
-      message: 'Preparando descarga desde GitHub...'
+      message: t('toast_upd_preparing')
     })
     try {
       const msg = await solarApi.installAppUpdate()
       if (msg) showToast(msg)
     } catch (err) {
       setUpdateProgress(null)
-      showToast(`No se pudo actualizar: ${String(err)}`)
+      showToast(t('toast_upd_err', { err: String(err) }))
     } finally {
       setIsUpdatingApp(false)
     }
-  }, [isUpdatingApp, showToast])
+  }, [isUpdatingApp, showToast, t])
 
   useEffect(() => {
     loadLibraryData()
-    // Cargar preferencias persistidas del usuario (playlist Spotify, región YTM, idioma letras) antes de Discover
+    // Cargar preferencias persistidas del usuario (idioma, playlist Spotify, región YTM, idioma letras) antes de Discover
     if (isTauriEnv()) {
       solarApi
         .getUserPreferences()
@@ -315,7 +361,23 @@ export default function App() {
             setUserPrefs(prefs)
             setCustomPlaylistUrl(prefs.discover_playlist_url || '')
             setYoutubeRegion(prefs.youtube_region || 'US')
-            setLyricsLang(prefs.lyrics_lang || 'es')
+            const savedUi = prefs.ui_lang || 'auto'
+            const savedLyrics = prefs.lyrics_lang || 'auto'
+            setUiLang(savedUi)
+            setLyricsLang(savedLyrics)
+            localStorage.setItem('solarhaze-ui-lang', savedUi)
+            localStorage.setItem('solarhaze-lyrics-lang', savedLyrics)
+            // Sincronizar idioma resuelto con el motor Rust (YouTube Music hl / Wikipedia)
+            const resolved = resolveUiLanguage(savedUi)
+            solarApi
+              .updateUserPreferences(
+                prefs.discover_playlist_url || '',
+                prefs.youtube_region || 'US',
+                savedLyrics,
+                savedUi,
+                resolved
+              )
+              .catch(() => {})
             loadDiscover(prefs.discover_playlist_url || null)
           } else {
             loadDiscover(null)
@@ -425,7 +487,8 @@ export default function App() {
     if (translationMode === 'off' || !lyrics?.lines?.length || !player.currentTrack || !isTauriEnv()) {
       return
     }
-    const trackKey = `${(player.currentTrack.artist || '').toLowerCase()}::${(player.currentTrack.title || '').toLowerCase()}::${lyrics.lines.length}::${lyricsLang}`
+    const targetLang = effectiveLyricsLang || 'en'
+    const trackKey = `${(player.currentTrack.artist || '').toLowerCase()}::${(player.currentTrack.title || '').toLowerCase()}::${lyrics.lines.length}::${targetLang}`
     if (translatedKeyRef.current === trackKey) {
       return
     }
@@ -433,7 +496,7 @@ export default function App() {
     let alive = true
     setIsTranslating(true)
     solarApi
-      .translateLyrics(trackKey, lyrics.lines, lyricsLang || 'es')
+      .translateLyrics(trackKey, lyrics.lines, targetLang)
       .then((res) => {
         if (alive && res) setTranslatedLyrics(res)
       })
@@ -446,7 +509,7 @@ export default function App() {
     return () => {
       alive = false
     }
-  }, [translationMode, lyrics, player.currentTrack?.id, lyricsLang])
+  }, [translationMode, lyrics, player.currentTrack?.id, effectiveLyricsLang])
 
   const handleChangeTranslationMode = useCallback((nextMode) => {
     setTranslationMode(nextMode)
@@ -548,7 +611,9 @@ export default function App() {
           c1: palette.c1Rgb,
           c2: palette.c2Rgb,
           c3: palette.c3Rgb
-        }
+        },
+        ui_lang: lang,
+        lyrics_lang: effectiveLyricsLang
       })
     },
     [
@@ -564,7 +629,9 @@ export default function App() {
       player.queue,
       player.queueIndex,
       favoriteIdsList,
-      palette
+      palette,
+      lang,
+      effectiveLyricsLang
     ]
   )
 
@@ -579,7 +646,9 @@ export default function App() {
     player.shuffle,
     player.repeatMode,
     favoriteIdsList,
-    palette
+    palette,
+    lang,
+    effectiveLyricsLang
   ])
 
   useEffect(() => {
@@ -645,10 +714,10 @@ export default function App() {
           solarApi.getDiscordStatus().then((s2) => s2 && setDiscordStatus(s2)).catch(() => {})
         }, 650)
       } catch {
-        showToast('No se pudo actualizar la configuración de Discord')
+        showToast(t('toast_dc_cfg_err'))
       }
     },
-    [showToast]
+    [showToast, t]
   )
 
   const handleReconnectDiscord = useCallback(async () => {
@@ -656,11 +725,11 @@ export default function App() {
     try {
       const st = await solarApi.reconnectDiscord()
       if (st) setDiscordStatus(st)
-      showToast(st?.connected ? 'Conectado con Discord' : 'Buscando Discord en segundo plano…')
+      showToast(st?.connected ? t('toast_dc_connected') : t('toast_dc_searching'))
     } catch {
-      showToast('No se pudo reconectar con Discord')
+      showToast(t('toast_dc_err'))
     }
-  }, [showToast])
+  }, [showToast, t])
 
   // Botón superior derecho "Actualizar" (↻): refresca biblioteca, Descubrimiento, vista activa y reconecta Discord/Móvil sin cortar la música
   const handleRefreshApp = useCallback(
@@ -723,7 +792,7 @@ export default function App() {
             })
           }
         }
-        showToast('SolarHaze actualizado')
+        showToast(t('toast_app_refreshed'))
       } finally {
         setIsRefreshingApp(false)
       }
@@ -739,7 +808,8 @@ export default function App() {
       selectedArtist,
       searchQuery,
       pushStateToMobile,
-      showToast
+      showToast,
+      t
     ]
   )
   refreshAppRef.current = handleRefreshApp
@@ -885,21 +955,21 @@ export default function App() {
       const st = await solarApi.startMobileServer()
       if (st) {
         setMobileStatus(st)
-        showToast(`Servidor móvil activo en ${st.mdns_active ? st.mdns_display_url : st.display_url}`)
+        showToast(t('toast_mob_started', { url: st.mdns_active ? st.mdns_display_url : st.display_url }))
       }
     } catch (err) {
-      showToast(`Error iniciando servidor móvil: ${String(err)}`)
+      showToast(t('toast_mob_err', { err: String(err) }))
     } finally {
       setIsStartingMobile(false)
     }
-  }, [showToast])
+  }, [showToast, t])
 
   const handleStopMobile = useCallback(async () => {
     if (!isTauriEnv()) return
     const st = await solarApi.stopMobileServer().catch(() => null)
     if (st) setMobileStatus(st)
-    showToast('Servidor móvil detenido')
-  }, [showToast])
+    showToast(t('toast_mob_stopped'))
+  }, [showToast, t])
 
   const handleOpenMobileModal = useCallback(async () => {
     setMobileModalOpen(true)
@@ -922,12 +992,12 @@ export default function App() {
         const added = await solarApi.toggleFavorite(enriched)
         const updated = await solarApi.getFavorites()
         if (updated) setFavorites(updated)
-        showToast(added ? `Guardada "${track.title}" en Favoritos` : 'Quitada de Favoritos')
+        showToast(added ? t('toast_fav_added', { title: track.title }) : t('toast_fav_removed'))
       } catch {
-        showToast('Error actualizando favoritos')
+        showToast(t('toast_fav_err'))
       }
     },
-    [showToast, player.currentTrack?.id, player.streamMeta?.video_id]
+    [showToast, t, player.currentTrack?.id, player.streamMeta?.video_id]
   )
   favToggleRef.current = handleToggleFavorite
 
@@ -936,17 +1006,17 @@ export default function App() {
       if (!track || !chosen || !isTauriEnv()) return
       try {
         await solarApi.setTrackSource(track, chosen)
-        showToast(`Fuente cambiada a "${chosen.title}"`)
+        showToast(t('toast_src_changed', { title: chosen.title }))
         await player.playTrack(track, player.queue, player.queueIndex, {
           forceFresh: true,
           resetRetries: true
         })
         refreshMetrics()
       } catch (err) {
-        showToast(`No se pudo cambiar la fuente: ${String(err)}`)
+        showToast(t('toast_src_err', { err: String(err) }))
       }
     },
-    [player, refreshMetrics, showToast]
+    [player, refreshMetrics, showToast, t]
   )
 
   const handleResetTrackSource = useCallback(
@@ -954,17 +1024,17 @@ export default function App() {
       if (!track || !isTauriEnv()) return
       try {
         await solarApi.resetTrackSource(track)
-        showToast(`Re-buscando audio oficial para "${track.title}"…`)
+        showToast(t('toast_src_reset', { title: track.title }))
         await player.playTrack(track, player.queue, player.queueIndex, {
           forceFresh: true,
           resetRetries: true
         })
         refreshMetrics()
       } catch (err) {
-        showToast(`No se pudo re-buscar la fuente: ${String(err)}`)
+        showToast(t('toast_src_reset_err', { err: String(err) }))
       }
     },
-    [player, refreshMetrics, showToast]
+    [player, refreshMetrics, showToast, t]
   )
 
   const handleClearResolvedCache = useCallback(async () => {
@@ -972,25 +1042,25 @@ export default function App() {
     try {
       const cleared = await solarApi.clearResolvedCache()
       refreshMetrics()
-      showToast(`Caché de coincidencias limpiado (${cleared || 0} entradas)`)
+      showToast(t('toast_cache_cleared', { count: cleared || 0 }))
     } catch {
-      showToast('No se pudo limpiar el caché de coincidencias')
+      showToast(t('toast_cache_err'))
     }
-  }, [refreshMetrics, showToast])
+  }, [refreshMetrics, showToast, t])
 
   const handleDownload = useCallback(
     async (track) => {
       if (!track || !track.is_online || !isTauriEnv()) return
       setDownloadingIds((prev) => new Set(prev).add(track.id))
-      showToast(`Descargando "${track.title}"...`)
+      showToast(t('toast_dl_starting', { title: track.title }))
       try {
         await solarApi.downloadTrack(track)
         const dls = await solarApi.getDownloads()
         if (dls) setDownloads(dls)
         refreshMetrics()
-        showToast(`"${track.title}" guardada en Descargas Offline`)
+        showToast(t('toast_dl_saved', { title: track.title }))
       } catch (err) {
-        showToast(`No se pudo descargar: ${String(err)}`)
+        showToast(t('toast_dl_err', { err: String(err) }))
       } finally {
         setDownloadingIds((prev) => {
           const next = new Set(prev)
@@ -999,7 +1069,7 @@ export default function App() {
         })
       }
     },
-    [refreshMetrics, showToast]
+    [refreshMetrics, showToast, t]
   )
 
   const handleAddFolder = useCallback(async () => {
@@ -1010,14 +1080,14 @@ export default function App() {
       if (res) {
         const [folderInfo, count] = res
         await loadLibraryData()
-        showToast(`Carpeta "${folderInfo.name}" indexada (${count} pistas)`)
+        showToast(t('toast_folder_indexed', { name: folderInfo.name, count }))
       }
     } catch {
-      showToast('Error escaneando la carpeta')
+      showToast(t('toast_folder_err'))
     } finally {
       setIsScanning(false)
     }
-  }, [loadLibraryData, showToast])
+  }, [loadLibraryData, showToast, t])
 
   const handleRescanFolders = useCallback(async () => {
     if (!isTauriEnv()) return
@@ -1025,11 +1095,11 @@ export default function App() {
     try {
       const total = await solarApi.rescanAllFolders()
       await loadLibraryData()
-      showToast(`Carpetas re-escaneadas (${total} pistas)`)
+      showToast(t('toast_folders_rescanned', { count: total }))
     } finally {
       setIsScanning(false)
     }
-  }, [loadLibraryData, showToast])
+  }, [loadLibraryData, showToast, t])
 
   const handleSelectFolder = useCallback(
     async (folder) => {
@@ -1133,12 +1203,12 @@ export default function App() {
       case 'discover':
         return {
           mode: 'discover',
-          title: discover?.tracks?.length ? discover.title || 'Playlist de Spotify' : 'Descubrimiento / Spotify',
+          title: discover?.tracks?.length ? discover.title || t('home_tile_spotify_playlist') : t('view_discover_default_title'),
           subtitle: discover?.tracks?.length
-            ? `${discover.tracks.length} temas sincronizados`
-            : 'Pega cualquier playlist pública de Spotify para empezar',
-          stamp: 'SPOTIFY PICK',
-          stampRight: discover?.tracks?.length ? 'ACTIVA' : 'CONFIGURABLE',
+            ? t('view_discover_synced', { count: discover.tracks.length })
+            : t('view_discover_empty_sub'),
+          stamp: t('view_discover_stamp'),
+          stampRight: discover?.tracks?.length ? t('view_discover_active') : t('view_discover_configurable'),
           heroCover: discover?.cover,
           tracks: discover?.tracks || [],
           loading: isLoadingDiscover
@@ -1146,9 +1216,9 @@ export default function App() {
       case 'library':
         return {
           mode: 'library',
-          title: 'Todas las Canciones',
-          subtitle: `${localTracks.length} pistas locales reproducibles en 0 ms`,
-          stamp: 'BIBLIOTECA LOCAL',
+          title: t('view_library_title'),
+          subtitle: t('view_library_sub', { count: localTracks.length }),
+          stamp: t('view_library_stamp'),
           stampRight: '0 MS',
           heroCover: localTracks[0]?.cover,
           tracks: localTracks,
@@ -1157,10 +1227,10 @@ export default function App() {
       case 'folder':
         return {
           mode: 'folder',
-          title: selectedFolder?.name || 'Carpeta',
+          title: selectedFolder?.name || t('view_folder_fallback'),
           subtitle: selectedFolder?.path || '',
-          stamp: 'CARPETA LOCAL',
-          stampRight: `${folderTracks.length} PISTAS`,
+          stamp: t('view_folder_stamp'),
+          stampRight: t('view_folder_tracks', { count: folderTracks.length }),
           heroCover: selectedFolder?.sample_cover || folderTracks[0]?.cover,
           tracks: folderTracks,
           loading: false
@@ -1168,10 +1238,10 @@ export default function App() {
       case 'favorites':
         return {
           mode: 'favorites',
-          title: 'Favoritos',
-          subtitle: `${favorites.length} canciones guardadas`,
-          stamp: 'COLECCIÓN',
-          stampRight: 'FAVORITOS',
+          title: t('view_favorites_title'),
+          subtitle: t('view_favorites_sub', { count: favorites.length }),
+          stamp: t('view_favorites_stamp'),
+          stampRight: t('view_favorites_right'),
           heroCover: favorites[0]?.cover,
           tracks: favorites,
           loading: false
@@ -1179,9 +1249,9 @@ export default function App() {
       case 'top':
         return {
           mode: 'top',
-          title: 'Top Escuchadas',
-          subtitle: 'Tus canciones más reproducidas en SolarHaze',
-          stamp: 'ESTADÍSTICAS',
+          title: t('view_top_title'),
+          subtitle: t('view_top_sub'),
+          stamp: t('view_top_stamp'),
           stampRight: 'TOP',
           heroCover: topTracks[0]?.cover,
           tracks: topTracks,
@@ -1190,10 +1260,10 @@ export default function App() {
       case 'history':
         return {
           mode: 'history',
-          title: 'Historial',
-          subtitle: 'Últimas pistas reproducidas',
-          stamp: 'RECIENTE',
-          stampRight: 'HISTORIAL',
+          title: t('view_history_title'),
+          subtitle: t('view_history_sub'),
+          stamp: t('view_history_stamp'),
+          stampRight: t('view_history_right'),
           heroCover: historyTracks[0]?.cover,
           tracks: historyTracks,
           loading: false
@@ -1201,9 +1271,9 @@ export default function App() {
       case 'downloads':
         return {
           mode: 'downloads',
-          title: 'Descargas',
-          subtitle: 'SolarHaze Offline · Carga instantánea 0 ms',
-          stamp: 'OFFLINE',
+          title: t('view_downloads_title'),
+          subtitle: t('view_downloads_sub'),
+          stamp: t('view_downloads_stamp'),
           stampRight: '0 MS',
           heroCover: downloads[0]?.cover,
           tracks: downloads,
@@ -1216,7 +1286,7 @@ export default function App() {
       case 'search':
         return { mode: 'search', tracks: [], loading: isSearching }
       default:
-        return { mode: 'discover', title: 'Descubrimiento Semanal', tracks: [] }
+        return { mode: 'discover', title: t('view_discover_default_title'), tracks: [] }
     }
   }, [
     activeView,
@@ -1229,7 +1299,8 @@ export default function App() {
     topTracks,
     historyTracks,
     downloads,
-    isSearching
+    isSearching,
+    t
   ])
 
   return (
@@ -1308,36 +1379,36 @@ export default function App() {
             ) : activeView === 'settings' ? (
               <div className="sh-animate-view flex flex-col gap-5 max-w-2xl">
                 <div>
-                  <span className="sh-stamp">MOTOR NATIVO RUST</span>
+                  <span className="sh-stamp">{t('set_stamp')}</span>
                   <h1 className="text-[28px] font-black tracking-[-0.03em] text-white mt-1.5">
-                    Ajustes y Rendimiento
+                    {t('set_heading')}
                   </h1>
                   <p className="text-[12.5px] text-white/70 mt-0.5">
-                    Telemetría en vivo de SolarHaze (Tokio + Axum + SQLite WAL + Innertube directo).
+                    {t('set_sub')}
                   </p>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="p-3.5 rounded-[16px] bg-black/22 border border-white/18">
-                    <p className="text-[10px] uppercase tracking-wider text-white/60">Proxy Axum</p>
+                    <p className="text-[10px] uppercase tracking-wider text-white/60">{t('set_metric_proxy')}</p>
                     <p className="text-[15px] font-mono font-extrabold text-emerald-300 mt-1">
                       :{metrics?.proxy_port || '—'}
                     </p>
                   </div>
                   <div className="p-3.5 rounded-[16px] bg-black/22 border border-white/18">
-                    <p className="text-[10px] uppercase tracking-wider text-white/60">Streams RAM (0ms)</p>
+                    <p className="text-[10px] uppercase tracking-wider text-white/60">{t('set_metric_ram')}</p>
                     <p className="text-[15px] font-mono font-extrabold text-[#7DD3FC] mt-1">
                       {metrics?.cached_streams ?? 0}
                     </p>
                   </div>
                   <div className="p-3.5 rounded-[16px] bg-black/22 border border-white/18">
-                    <p className="text-[10px] uppercase tracking-wider text-white/60">IDs en SQLite</p>
+                    <p className="text-[10px] uppercase tracking-wider text-white/60">{t('set_metric_ids')}</p>
                     <p className="text-[15px] font-mono font-extrabold text-white mt-1">
                       {metrics?.cached_video_ids ?? 0}
                     </p>
                   </div>
                   <div className="p-3.5 rounded-[16px] bg-black/22 border border-white/18">
-                    <p className="text-[10px] uppercase tracking-wider text-white/60">Local / Offline</p>
+                    <p className="text-[10px] uppercase tracking-wider text-white/60">{t('set_metric_local')}</p>
                     <p className="text-[15px] font-mono font-extrabold text-white mt-1">
                       {metrics?.local_tracks ?? 0} / {metrics?.downloaded_tracks ?? 0}
                     </p>
@@ -1349,23 +1420,23 @@ export default function App() {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <p className="text-[14px] font-extrabold text-white">Actualizaciones de SolarHaze</p>
+                        <p className="text-[14px] font-extrabold text-white">{t('set_upd_title')}</p>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-white/12 border border-white/20 text-white/90">
-                          v{userPrefs?.app_version || updateInfo?.current_version || '1.1.0'}
+                          v{userPrefs?.app_version || updateInfo?.current_version || '1.2.0'}
                         </span>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-sky-400/18 border border-sky-300/30 text-sky-200">
                           {userPrefs?.platform || updateInfo?.platform || 'desktop'}
                         </span>
                         {updateInfo?.update_available && (
                           <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-500/25 border border-emerald-400/45 text-emerald-200">
-                            v{updateInfo.latest_version} disponible
+                            {t('set_upd_available_badge', { version: updateInfo.latest_version })}
                           </span>
                         )}
                       </div>
                       <p className="text-[11.5px] text-white/65 mt-1">
                         {updateInfo?.update_available
-                          ? `Hay una actualización lista (${updateInfo.asset_name || 'GitHub Releases'}). Al instalar, SolarHaze se actualizará y reiniciará automáticamente.`
-                          : 'Sincronizado con GitHub Releases para Windows y Linux (AppImage / .deb).'}
+                          ? t('set_upd_desc_available', { asset: updateInfo.asset_name || 'GitHub Releases' })
+                          : t('set_upd_desc_synced')}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -1378,7 +1449,7 @@ export default function App() {
                         <span className={isCheckingUpdate ? 'inline-flex animate-spin' : 'inline-flex'}>
                           <RefreshIcon size={13} />
                         </span>
-                        <span>{isCheckingUpdate ? 'Buscando...' : 'Buscar'}</span>
+                        <span>{isCheckingUpdate ? t('set_upd_checking') : t('set_upd_check')}</span>
                       </button>
                       {updateInfo?.update_available && updateInfo?.can_auto_install && (
                         <button
@@ -1388,7 +1459,11 @@ export default function App() {
                           className="px-4 py-1.5 rounded-full text-[12px] font-extrabold text-white border border-emerald-300/60 bg-emerald-500/35 hover:bg-emerald-500/50 cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-60"
                         >
                           <DownloadIcon size={13} spinning={isUpdatingApp} />
-                          <span>{isUpdatingApp ? 'Actualizando...' : `Instalar v${updateInfo.latest_version}`}</span>
+                          <span>
+                            {isUpdatingApp
+                              ? t('set_upd_updating')
+                              : t('set_upd_install', { version: updateInfo.latest_version })}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -1416,7 +1491,7 @@ export default function App() {
                   )}
 
                   <div className="flex items-center justify-between text-[11px] text-white/55">
-                    <span>Repositorio oficial: Mau-Mountain/SolarHaze</span>
+                    <span>{t('set_upd_repo')}</span>
                     <button
                       type="button"
                       onClick={() =>
@@ -1426,16 +1501,85 @@ export default function App() {
                       }
                       className="text-[#7DD3FC] hover:text-white bg-transparent border-none cursor-pointer font-semibold p-0"
                     >
-                      Ver versiones en GitHub
+                      {t('set_upd_view_gh')}
                     </button>
+                  </div>
+                </div>
+
+                {/* Idioma del programa, Región de búsqueda e Idioma de traducción de letras */}
+                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor="sh-ui-lang-select" className="text-[12px] font-bold text-white">
+                      {t('set_lang_app_label')}
+                    </label>
+                    <select
+                      id="sh-ui-lang-select"
+                      value={uiLang}
+                      disabled={isSavingPrefs}
+                      onChange={(e) => handleSaveUserPreferences({ uiLang: e.target.value })}
+                      className="px-3 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
+                    >
+                      <option value="auto" className="bg-[#161a24] text-white">
+                        {t('set_lang_auto', {
+                          detected: detectDeviceLanguage() === 'es' ? 'Español' : 'English'
+                        })}
+                      </option>
+                      <option value="en" className="bg-[#161a24] text-white">
+                        English
+                      </option>
+                      <option value="es" className="bg-[#161a24] text-white">
+                        Español
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor="sh-lang-select" className="text-[12px] font-bold text-white">
+                      {t('set_lang_lyrics_label')}
+                    </label>
+                    <select
+                      id="sh-lang-select"
+                      value={lyricsLang}
+                      disabled={isSavingPrefs}
+                      onChange={(e) => handleSaveUserPreferences({ lang: e.target.value })}
+                      className="px-3 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
+                    >
+                      <option value="auto" className="bg-[#161a24] text-white">
+                        {t('set_lang_lyrics_auto', { lang: getTargetLanguageName(lang, lang) })}
+                      </option>
+                      {LYRICS_TARGET_CODES.map((code) => (
+                        <option key={code} value={code} className="bg-[#161a24] text-white">
+                          {getTargetLanguageName(code, lang)} ({code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <label htmlFor="sh-region-select" className="text-[12px] font-bold text-white">
+                      {t('set_lang_region_label')}
+                    </label>
+                    <select
+                      id="sh-region-select"
+                      value={youtubeRegion}
+                      disabled={isSavingPrefs}
+                      onChange={(e) => handleSaveUserPreferences({ region: e.target.value })}
+                      className="px-3 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
+                    >
+                      {(YOUTUBE_REGIONS[lang] || YOUTUBE_REGIONS.en).map((r) => (
+                        <option key={r.code} value={r.code} className="bg-[#161a24] text-white">
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
 
                 <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex items-center justify-between gap-4">
                   <div>
-                    <p className="text-[13.5px] font-bold text-white">Efecto Liquid Glass</p>
+                    <p className="text-[13.5px] font-bold text-white">{t('set_glass_title')}</p>
                     <p className="text-[11.5px] text-white/65">
-                      Desactiva la refracción SVG avanzada si prefieres modo de ahorro GPU.
+                      {t('set_glass_sub')}
                     </p>
                   </div>
                   <button
@@ -1445,7 +1589,7 @@ export default function App() {
                       liteMode ? 'bg-white/20 text-white' : 'sh-nav-active'
                     }`}
                   >
-                    {liteMode ? 'Modo Ligero' : 'Liquid Ultra'}
+                    {liteMode ? t('set_glass_lite') : t('set_glass_ultra')}
                   </button>
                 </div>
 
@@ -1463,9 +1607,9 @@ export default function App() {
                 {/* Playlist pública de Spotify configurable y persistida localmente */}
                 <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex flex-col gap-2.5">
                   <div>
-                    <p className="text-[13.5px] font-bold text-white">Playlist de Spotify (Descubrimiento / Personalizada)</p>
+                    <p className="text-[13.5px] font-bold text-white">{t('set_sp_title')}</p>
                     <p className="text-[11.5px] text-white/65 mt-0.5">
-                      Pega cualquier enlace público de Spotify (por ejemplo tu Descubrimiento Semanal). Se guarda de forma privada solo en tu equipo.
+                      {t('set_sp_sub')}
                     </p>
                   </div>
                   <form
@@ -1488,7 +1632,7 @@ export default function App() {
                       className="sh-pill-btn px-4 py-2 text-[12px] font-bold disabled:opacity-55"
                     >
                       <CheckIcon size={13} />
-                      <span>Guardar</span>
+                      <span>{t('set_sp_save')}</span>
                     </button>
                     {customPlaylistUrl.trim() && (
                       <button
@@ -1497,82 +1641,42 @@ export default function App() {
                         onClick={() => handleSaveUserPreferences({ playlistUrl: '' })}
                         className="px-3.5 py-2 rounded-full text-[12px] font-bold bg-white/12 hover:bg-rose-500/35 text-white border border-white/18 cursor-pointer"
                       >
-                        Quitar
+                        {t('set_sp_remove')}
                       </button>
                     )}
                   </form>
                 </div>
 
-                {/* Preferencias regionales e idioma de letras */}
-                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="sh-region-select" className="text-[12.5px] font-bold text-white">
-                      Región de búsqueda (YouTube Music)
-                    </label>
-                    <select
-                      id="sh-region-select"
-                      value={youtubeRegion}
-                      disabled={isSavingPrefs}
-                      onChange={(e) => handleSaveUserPreferences({ region: e.target.value })}
-                      className="px-3.5 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
-                    >
-                      {YOUTUBE_REGIONS.map((r) => (
-                        <option key={r.code} value={r.code} className="bg-[#161a24] text-white">
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="sh-lang-select" className="text-[12.5px] font-bold text-white">
-                      Idioma de traducción de letras
-                    </label>
-                    <select
-                      id="sh-lang-select"
-                      value={lyricsLang}
-                      disabled={isSavingPrefs}
-                      onChange={(e) => handleSaveUserPreferences({ lang: e.target.value })}
-                      className="px-3.5 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
-                    >
-                      {LYRICS_LANGUAGES.map((l) => (
-                        <option key={l.code} value={l.code} className="bg-[#161a24] text-white">
-                          {l.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
                 <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex items-center justify-between gap-4">
                   <div>
-                    <p className="text-[13.5px] font-bold text-white">Carpetas de Música Local</p>
+                    <p className="text-[13.5px] font-bold text-white">{t('set_folders_title')}</p>
                     <p className="text-[11.5px] text-white/65">
-                      {folders.length} carpeta(s) indexada(s) · {favorites.length} favoritos guardados.
+                      {t('set_folders_sub', { folders: folders.length, favs: favorites.length })}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {userPrefs?.has_aura_db && (
                       <button type="button" onClick={handleImportAuraFavs} className="sh-pill-btn px-3.5 py-1.5 text-[12px] font-bold">
                         <HeartIcon active size={13} />
-                        <span>Sincronizar Me Gusta</span>
+                        <span>{t('set_folders_sync_aura')}</span>
                       </button>
                     )}
                     <button type="button" onClick={handleRescanFolders} className="sh-pill-btn px-3.5 py-1.5 text-[12px] font-bold">
                       <RefreshIcon size={13} />
-                      <span>Re-escanear</span>
+                      <span>{t('set_folders_rescan')}</span>
                     </button>
                     <button type="button" onClick={handleAddFolder} className="sh-pill-btn px-3.5 py-1.5 text-[12px] font-bold">
                       <PlusIcon size={13} />
-                      <span>Añadir</span>
+                      <span>{t('set_folders_add')}</span>
                     </button>
                   </div>
                 </div>
 
                 <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex items-center justify-between gap-4">
                   <div>
-                    <p className="text-[13.5px] font-bold text-white">Caché de Coincidencias Spotify → YouTube Music</p>
+                    <p className="text-[13.5px] font-bold text-white">{t('set_cache_title')}</p>
                     <p className="text-[11.5px] text-white/65">
-                      {metrics?.cached_video_ids ?? 0} coincidencias guardadas. Limpia el caché automático para forzar nuevas búsquedas oficiales (conserva tus elecciones manuales).
+                      {t('set_cache_sub', { count: metrics?.cached_video_ids ?? 0 })}
                     </p>
                   </div>
                   <button
@@ -1581,7 +1685,7 @@ export default function App() {
                     className="sh-pill-btn px-3.5 py-1.5 text-[12px] font-bold shrink-0"
                   >
                     <RefreshIcon size={13} />
-                    <span>Limpiar caché</span>
+                    <span>{t('set_cache_clear')}</span>
                   </button>
                 </div>
 
@@ -1589,7 +1693,7 @@ export default function App() {
                 <div className="p-4 rounded-[18px] bg-black/24 border border-white/18 flex flex-col gap-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <p className="text-[13.5px] font-bold text-white">Registro Interno de Errores y Diagnóstico</p>
+                      <p className="text-[13.5px] font-bold text-white">{t('set_logs_title')}</p>
                       <p className="text-[11px] text-white/55 font-mono truncate max-w-[420px]">
                         {logFilePath || 'SolarHaze/solarhaze-diagnostics.log'}
                       </p>
@@ -1602,12 +1706,12 @@ export default function App() {
                           onlyErrorsLog ? 'sh-nav-active' : 'bg-white/14 text-white hover:bg-white/22'
                         }`}
                       >
-                        {onlyErrorsLog ? 'Solo errores' : 'Todos'}
+                        {onlyErrorsLog ? t('set_logs_only_errors') : t('set_logs_all')}
                       </button>
                       <button
                         type="button"
                         onClick={refreshMetrics}
-                        title="Actualizar registro"
+                        title={t('set_logs_refresh')}
                         className="w-7 h-7 rounded-full bg-white/14 hover:bg-white/24 text-white flex items-center justify-center border-none cursor-pointer"
                       >
                         <RefreshIcon size={12} />
@@ -1619,22 +1723,22 @@ export default function App() {
                             .map((e) => `[${e.timestamp}] [${e.level}] [${e.module}] ${e.message}${e.details ? ' | ' + e.details : ''}`)
                             .join('\n')
                           navigator.clipboard?.writeText(txt)
-                          showToast('Registro copiado al portapapeles')
+                          showToast(t('toast_logs_copied'))
                         }}
                         className="px-3 py-1 rounded-full bg-white/14 hover:bg-white/24 text-[11px] font-bold text-white border-none cursor-pointer"
                       >
-                        Copiar
+                        {t('set_logs_copy')}
                       </button>
                       <button
                         type="button"
                         onClick={async () => {
                           await solarApi.clearErrorLogs()
                           setErrorLogs([])
-                          showToast('Registro limpiado')
+                          showToast(t('toast_logs_cleared'))
                         }}
                         className="px-3 py-1 rounded-full bg-white/14 hover:bg-rose-500/45 text-[11px] font-bold text-white border-none cursor-pointer"
                       >
-                        Limpiar
+                        {t('set_logs_clear')}
                       </button>
                     </div>
                   </div>
@@ -1670,7 +1774,7 @@ export default function App() {
                         </div>
                       ))}
                     {errorLogs.length === 0 && (
-                      <p className="text-white/50 text-center py-4">Sin eventos registrados.</p>
+                      <p className="text-white/50 text-center py-4">{t('set_logs_empty')}</p>
                     )}
                   </div>
                 </div>

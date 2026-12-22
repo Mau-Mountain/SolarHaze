@@ -392,12 +392,17 @@ impl Database {
             .unwrap_or_else(|| "US".into());
         let lyrics_lang = self
             .get_setting("lyrics_lang")
-            .map(|s| sanitize_lang_code(&s))
-            .unwrap_or_else(|| "es".into());
+            .map(|s| sanitize_lyrics_lang(&s))
+            .unwrap_or_else(|| "auto".into());
+        let ui_lang = self
+            .get_setting("ui_lang")
+            .map(|s| sanitize_ui_lang(&s))
+            .unwrap_or_else(|| "auto".into());
         UserPreferences {
             discover_playlist_url,
             youtube_region,
             lyrics_lang,
+            ui_lang,
             has_aura_db: self.has_aura_db(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             platform: std::env::consts::OS.to_string(),
@@ -409,13 +414,16 @@ impl Database {
         discover_playlist_url: &str,
         youtube_region: &str,
         lyrics_lang: &str,
+        ui_lang: &str,
     ) -> Result<UserPreferences, String> {
         let clean_url = discover_playlist_url.trim();
         let clean_region = sanitize_region_code(youtube_region);
-        let clean_lang = sanitize_lang_code(lyrics_lang);
+        let clean_lyrics = sanitize_lyrics_lang(lyrics_lang);
+        let clean_ui = sanitize_ui_lang(ui_lang);
         self.set_setting("discover_playlist_url", clean_url)?;
         self.set_setting("youtube_region", &clean_region)?;
-        self.set_setting("lyrics_lang", &clean_lang)?;
+        self.set_setting("lyrics_lang", &clean_lyrics)?;
+        self.set_setting("ui_lang", &clean_ui)?;
         Ok(self.get_user_preferences())
     }
 
@@ -1376,18 +1384,28 @@ fn sanitize_region_code(raw: &str) -> String {
     }
 }
 
-fn sanitize_lang_code(raw: &str) -> String {
-    let clean: String = raw
-        .trim()
+fn sanitize_lyrics_lang(raw: &str) -> String {
+    let trimmed = raw.trim().to_lowercase();
+    if trimmed.is_empty() || trimmed == "auto" {
+        return "auto".into();
+    }
+    let clean: String = trimmed
         .chars()
         .filter(|c| c.is_ascii_alphabetic() || *c == '-')
         .take(5)
-        .collect::<String>()
-        .to_lowercase();
+        .collect();
     if clean.len() >= 2 {
         clean
     } else {
-        "es".into()
+        "auto".into()
+    }
+}
+
+fn sanitize_ui_lang(raw: &str) -> String {
+    match raw.trim().to_lowercase().as_str() {
+        "es" => "es".into(),
+        "en" => "en".into(),
+        _ => "auto".into(),
     }
 }
 

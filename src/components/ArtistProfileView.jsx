@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { PlayIcon, ShuffleIcon, HeartIcon, DownloadIcon } from './SolarIcons'
+import { useI18n } from '../i18n'
 
 const PAGE_SIZE = 10
 
@@ -27,6 +28,7 @@ export default function ArtistProfileView({
   onPrewarm,
   onCancelPrewarm
 }) {
+  const { t } = useI18n()
   const [page, setPage] = useState(0)
 
   const songs = (profile?.songs || []).slice(0, 30)
@@ -49,15 +51,15 @@ export default function ArtistProfileView({
           onClick={onBack}
           className="sh-pill-btn px-3.5 py-1.5 text-[12px] font-bold"
         >
-          ← Volver
+          ← {t('artist_back')}
         </button>
-        <span className="text-[12px] text-white/65 font-medium">Perfil de Artista</span>
+        <span className="text-[12px] text-white/65 font-medium">{t('artist_profile_label')}</span>
       </div>
 
       {isLoading ? (
         <div className="py-20 flex flex-col items-center gap-3 text-white/75">
           <span className="w-8 h-8 rounded-full border-2 border-white/25 border-t-[#7DD3FC] animate-spin" />
-          <span className="text-[13px] font-semibold">Cargando perfil de {artistName}...</span>
+          <span className="text-[13px] font-semibold">{t('artist_loading', { name: artistName })}</span>
         </div>
       ) : (
         <>
@@ -107,7 +109,7 @@ export default function ArtistProfileView({
 
               <div className="min-w-0 flex-1 pb-0.5">
                 <div className="flex flex-wrap items-center gap-2 mb-1">
-                  <span className="sh-stamp">ARTISTA</span>
+                  <span className="sh-stamp">{t('artist_stamp')}</span>
                   {profile?.listeners && (
                     <span className="text-[11px] font-semibold text-white/80">
                       {profile.listeners}
@@ -123,7 +125,7 @@ export default function ArtistProfileView({
                     disabled={songs.length === 0}
                     onClick={() => onPlayTrack(songs[0], songs, 0)}
                     className="sh-play-orb w-[40px] h-[40px] disabled:opacity-45"
-                    title="Reproducir Top"
+                    title={t('artist_play_top')}
                   >
                     <PlayIcon size={17} />
                   </button>
@@ -137,7 +139,7 @@ export default function ArtistProfileView({
                     className="sh-pill-btn px-4 py-1.5 text-[12px] font-bold disabled:opacity-45"
                   >
                     <ShuffleIcon size={14} />
-                    <span>Aleatorio</span>
+                    <span>{t('btn_shuffle')}</span>
                   </button>
                 </div>
               </div>
@@ -149,11 +151,11 @@ export default function ArtistProfileView({
             <div className="rounded-[18px] p-4 bg-black/22 border border-white/18">
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-[10.5px] font-extrabold uppercase tracking-[0.14em] text-[#7DD3FC]">
-                  Información del Artista
+                  {t('artist_bio_heading')}
                 </span>
                 {profile.bio_source && (
                   <span className="text-[10.5px] text-white/60">
-                    Fuente: {profile.bio_source}
+                    {t('artist_bio_source', { source: profile.bio_source })}
                   </span>
                 )}
               </div>
@@ -164,7 +166,7 @@ export default function ArtistProfileView({
           {/* Canciones Populares + Paginación */}
           <div className="flex items-center justify-between px-1">
             <h2 className="text-[12px] font-extrabold uppercase tracking-[0.14em] text-white/85">
-              Canciones Populares ({songs.length})
+              {t('artist_popular_songs', { count: songs.length })}
             </h2>
             {totalPages > 1 && (
               <div className="flex items-center gap-1.5">

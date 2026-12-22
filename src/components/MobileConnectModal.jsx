@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { generateQrSvgData } from '../utils/qrSvg'
 import { PhoneIcon, ShieldLockIcon, CopyIcon, CheckIcon, CloseIcon } from './SolarIcons'
+import { useI18n } from '../i18n'
 
 /**
  * MobileConnectModal — Panel QR en cristal líquido con:
@@ -17,6 +18,7 @@ export default function MobileConnectModal({
   onStart,
   onStop
 }) {
+  const { t } = useI18n()
   const [copied, setCopied] = useState(false)
   const [tab, setTab] = useState('https') // 'https' | 'cert' | 'http'
   const [useIp, setUseIp] = useState(false)
@@ -71,7 +73,7 @@ export default function MobileConnectModal({
         <button
           type="button"
           onClick={onClose}
-          aria-label="Cerrar"
+          aria-label={t('fs_close')}
           className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-white/10 hover:bg-white/22 border border-white/25 text-white flex items-center justify-center cursor-pointer"
         >
           <CloseIcon size={14} />
@@ -95,13 +97,13 @@ export default function MobileConnectModal({
         </div>
 
         <div>
-          <h2 className="text-[18.5px] font-black text-white">Conectar Teléfono</h2>
+          <h2 className="text-[18.5px] font-black text-white">{t('mob_title')}</h2>
           <p className="text-[11.5px] text-white/74 mt-0.5 leading-snug">
             {activeMode === 'cert'
-              ? 'Escanea una sola vez para instalar el certificado CA local y quitar "No seguro".'
+              ? t('mob_desc_cert')
               : activeMode === 'https'
-              ? 'Conexión cifrada TLS 1.3 en tu Wi-Fi con candado HTTPS y modo app.'
-              : 'Conexión rápida sin certificado. Se reactiva sola al abrir SolarHaze.'}
+              ? t('mob_desc_https')
+              : t('mob_desc_http')}
           </p>
         </div>
 
@@ -116,7 +118,7 @@ export default function MobileConnectModal({
               }`}
             >
               <ShieldLockIcon size={12} />
-              <span>HTTPS Seguro</span>
+              <span>{t('mob_tab_https')}</span>
             </button>
             <button
               type="button"
@@ -125,7 +127,7 @@ export default function MobileConnectModal({
                 tab === 'cert' ? 'sh-nav-active' : 'bg-transparent text-white/80 hover:text-white'
               }`}
             >
-              Certificado (1ª vez)
+              {t('mob_tab_cert')}
             </button>
             <button
               type="button"
@@ -158,12 +160,12 @@ export default function MobileConnectModal({
             {isStarting ? (
               <>
                 <span className="w-7 h-7 rounded-full border-2 border-white/30 border-t-[#7DD3FC] animate-spin" />
-                <span className="text-[12px] font-semibold">Iniciando servidor TLS...</span>
+                <span className="text-[12px] font-semibold">{t('mob_starting')}</span>
               </>
             ) : (
               <>
                 <PhoneIcon size={30} />
-                <span className="text-[12px] px-4">Servidor LAN detenido</span>
+                <span className="text-[12px] px-4">{t('mob_stopped')}</span>
               </>
             )}
           </div>
@@ -178,11 +180,11 @@ export default function MobileConnectModal({
             <button
               type="button"
               onClick={handleCopy}
-              title="Copiar enlace con token"
+              title={t('mob_copy_title')}
               className="px-2.5 py-1 rounded-full bg-white/14 hover:bg-white/25 text-white text-[11px] font-bold flex items-center gap-1 border-none cursor-pointer"
             >
               {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-              <span>{copied ? 'Copiado' : 'Copiar'}</span>
+              <span>{copied ? t('mob_copied') : t('mob_copy')}</span>
             </button>
           </div>
         )}
@@ -195,8 +197,8 @@ export default function MobileConnectModal({
             className="text-[11px] text-white/65 hover:text-white underline bg-transparent border-none cursor-pointer -mt-1"
           >
             {useIp
-              ? 'Usar nombre solarhaze.local'
-              : `¿Tu router bloquea .local? Cambiar a IP (${status.lan_ip})`}
+              ? t('mob_use_mdns')
+              : t('mob_use_ip', { ip: status.lan_ip })}
           </button>
         )}
 
@@ -217,11 +219,11 @@ export default function MobileConnectModal({
             <span>
               {status?.running
                 ? status.connected_clients > 0
-                  ? `TLS + mDNS · ${status.connected_clients} conectado(s)`
+                  ? t('mob_status_clients', { count: status.connected_clients })
                   : status.https_active
-                  ? 'HTTPS TLS 1.3 + mDNS activo'
-                  : 'Servidor Axum · 0 ms LAN'
-                : 'Desconectado'}
+                  ? t('mob_status_https')
+                  : t('mob_status_http')
+                : t('mob_status_off')}
             </span>
           </div>
 
@@ -235,7 +237,7 @@ export default function MobileConnectModal({
                 : 'sh-nav-active border-white/80'
             }`}
           >
-            {status?.running ? 'Detener' : 'Activar'}
+            {status?.running ? t('mob_btn_stop') : t('mob_btn_start')}
           </button>
         </div>
       </div>

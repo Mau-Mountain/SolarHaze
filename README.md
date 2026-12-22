@@ -62,7 +62,8 @@ Most modern desktop music players ship a full Chromium browser inside Electron, 
 | **Package size** | `~15.7 MB` Windows `.exe` / `~6.8 MB` Linux `.deb` | `120 – 220 MB` |
 | **Account / Telemetry** | None — 100% local SQLite database | Account required / analytics |
 | **Local + Online Hybrid** | Local folders (`FLAC/MP3/M4A/Opus/OGG/WAV`) + instant streaming | Usually one or the other |
-| **Synced Lyrics & Translation** | Built-in LRCLIB sync + live translation & Japanese Romaji | Paid tier or external plugin |
+| **Synced Lyrics & Translation** | Built-in LRCLIB sync + smart auto-translation (7 languages) & Japanese Romaji | Paid tier or external plugin |
+| **Interface Language** | Auto-detected **English & Spanish** UI (desktop + mobile LAN) | Varies |
 | **Mobile Remote & Streaming** | Built-in LAN web app (`solarhaze.local` + QR), no phone app needed | Separate mobile app + cloud sync |
 | **Discord Rich Presence** | Native Rust IPC (Windows + Linux native / Flatpak / Snap) | Extra daemon or browser extension |
 | **In-App Auto-Updates** | 1-click updates on Windows `.exe` & Linux `.AppImage` (no `sudo`) | Heavy full-installer downloads |
@@ -72,7 +73,7 @@ Most modern desktop music players ship a full Chromium browser inside Electron, 
 ## Features in Action
 
 ### Synced Lyrics with Live Translation & Japanese Romaji
-SolarHaze fetches timestamped lyrics from **LRCLIB** (always displaying the exact source) and translates them in real time to your preferred language — automatically generating **Romaji** underneath Japanese tracks so you can follow along effortlessly.
+SolarHaze fetches timestamped lyrics from **LRCLIB** (always displaying the exact source) and translates them in real time into your device language (**English** on English systems, **Spanish** on Spanish systems, or manually set to any of 7 languages in Settings) — automatically generating **Romaji** underneath Japanese tracks so you can follow along effortlessly.
 
 <div align="center">
   <img src="docs/screenshots/lyrics-romaji-translation.png" alt="SolarHaze Fullscreen Synced Lyrics with Romaji and Spanish Translation" width="96%" />
@@ -99,6 +100,7 @@ Built directly into Rust over native Windows Named Pipes and Linux Unix sockets 
 <br />
 
 ### More Everyday Details You'll Notice
+- **Automatic English & Spanish UI**: Detects your OS/browser language on first launch on both desktop and the Mobile LAN web player, with an instant language switcher in **Settings**.
 - **Dynamic Liquid Gel UI + Lite Mode**: Background illumination adapts softly to the current album cover; toggle **Lite Mode** anytime in Settings to disable SVG glass refraction on low-power laptops.
 - **Offline Downloads with Embedded Metadata**: Save any online track offline with album cover, tags, and synced lyrics embedded directly into the audio file for 0 ms playback later.
 - **Your Own Public Spotify Playlists**: Paste any public Spotify playlist URL (like your Discover Weekly) in **Discover** or **Settings** — persisted privately in your local SQLite database.
@@ -115,7 +117,7 @@ Download pre-built binaries from **[GitHub Releases](https://github.com/Mau-Moun
 ### Windows 10 / 11 (Portable — No Installer Required)
 1. Download **`SolarHaze-windows-x64.exe`**.
 2. Double-click to run — it works completely standalone.
-3. Whenever a new version is released, an **`Actualizar vX.Y.Z`** pill appears in the top bar for 1-click self-updating.
+3. Whenever a new version is released, an **`Update vX.Y.Z`** pill appears in the top bar for 1-click self-updating.
 
 ### Linux Mint XFCE / Ubuntu / Debian (Recommended: AppImage + 1-Click Auto-Updates)
 Download **`SolarHaze-linux-x64.AppImage`** and **`Instalar-SolarHaze-Linux.sh`** into the same folder, then run:
@@ -152,7 +154,7 @@ SolarHaze is structured cleanly into a native Rust core and a lightweight React 
 
 We want you to know exactly what you're downloading before you try it:
 
-- **Interface language**: The UI is currently in **Spanish**, while lyrics translation language and search region are fully configurable in Settings (`es`, `en`, `pt`, `fr`, `de`, `it`, `ja`, and 12 regions). Full multi-language UI i18n is planned.
+- **Bilingual English & Spanish UI**: Automatically detects your device language on startup (desktop and mobile LAN player) and can be switched anytime in **Settings**. Lyrics translation also adapts automatically to your language (`en`, `es`, `pt`, `fr`, `de`, `it`, `ja`) with automatic Japanese Romaji, plus 12 configurable search regions.
 - **Unsigned Windows binary**: As an independent open-source project without a paid EV code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first launch (click **More info → Run anyway**), or verify the SHA-256 checksum on the Release page / compile it yourself in 3 commands below.
 - **Optional `yt-dlp` fallback**: SolarHaze resolves most online streams natively in Rust in ~90–180 ms; if you already have `yt-dlp` installed on your system `PATH`, SolarHaze can optionally use it as a fallback for stubborn tracks.
 - **Open source & auditable**: Licensed under the [MIT License](LICENSE). All database files, logs, and settings stay strictly local.

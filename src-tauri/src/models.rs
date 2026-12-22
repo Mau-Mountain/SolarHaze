@@ -146,6 +146,10 @@ pub struct MobileDesktopState {
     pub queue_index: i64,
     pub favorite_ids: Vec<String>,
     pub palette: Option<MobilePalette>,
+    #[serde(default)]
+    pub ui_lang: Option<String>,
+    #[serde(default)]
+    pub lyrics_lang: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +230,7 @@ pub struct UserPreferences {
     pub discover_playlist_url: String,
     pub youtube_region: String,
     pub lyrics_lang: String,
+    pub ui_lang: String,
     pub has_aura_db: bool,
     pub app_version: String,
     pub platform: String,

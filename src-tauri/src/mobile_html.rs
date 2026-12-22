@@ -526,11 +526,11 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     <div class="mode-switch">
       <button type="button" class="mode-btn active" id="btnModePhone">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
-        <span>En teléfono</span>
+        <span id="lblModePhone">On Phone</span>
       </button>
       <button type="button" class="mode-btn" id="btnModePc">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-        <span>Controlar PC</span>
+        <span id="lblModePc">Control PC</span>
       </button>
     </div>
 
@@ -610,15 +610,15 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       <!-- 3. LETRAS TRADUCIDAS + COLA -->
       <section class="view" id="view-lyrics">
         <div class="chips" style="margin-bottom:8px;">
-          <button type="button" class="chip" data-lmode="orig">Original</button>
-          <button type="button" class="chip active" data-lmode="both">Traducido</button>
-          <button type="button" class="chip" data-lmode="es">Solo Español</button>
+          <button type="button" class="chip" data-lmode="orig" id="chipLyrOrig">Original</button>
+          <button type="button" class="chip active" data-lmode="both" id="chipLyrBoth">Translated</button>
+          <button type="button" class="chip" data-lmode="es" id="chipLyrOnly">Translated Only</button>
         </div>
         <div class="scroll-panel" id="lyricsWrap">
           <div class="glass-card" id="lyricsBox">
-            <p style="text-align:center;color:rgba(255,255,255,0.65);font-size:13px;">Reproduce una canción para ver letras y traducción.</p>
+            <p style="text-align:center;color:rgba(255,255,255,0.65);font-size:13px;" id="lyricsEmptyHint">Play a song to view lyrics &amp; translation.</p>
           </div>
-          <div class="sec-title">Siguientes en cola</div>
+          <div class="sec-title" id="queueSecTitle">Up Next</div>
           <div id="queueList" style="display:flex;flex-direction:column;gap:7px;"></div>
         </div>
       </section>
@@ -626,11 +626,11 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       <!-- 4. BIBLIOTECA -->
       <section class="view" id="view-library">
         <div class="chips" id="libTabs" style="margin-bottom:8px;">
-          <button type="button" class="chip active" data-lib="favorites">Favoritos</button>
-          <button type="button" class="chip" data-lib="discover">Descubrimiento</button>
-          <button type="button" class="chip" data-lib="downloads">Descargas</button>
-          <button type="button" class="chip" data-lib="history">Historial</button>
-          <button type="button" class="chip" data-lib="local">Locales</button>
+          <button type="button" class="chip active" data-lib="favorites" id="chipLibFav">Favorites</button>
+          <button type="button" class="chip" data-lib="discover" id="chipLibDisc">Discover</button>
+          <button type="button" class="chip" data-lib="downloads" id="chipLibDl">Downloads</button>
+          <button type="button" class="chip" data-lib="history" id="chipLibHist">History</button>
+          <button type="button" class="chip" data-lib="local" id="chipLibLocal">Local</button>
         </div>
         <div class="scroll-panel" id="libList"></div>
       </section>
@@ -640,19 +640,19 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     <nav class="bottom-nav">
       <button type="button" class="nav-tab active" data-tab="player">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.8" fill="currentColor"/></svg>
-        <span>Player</span>
+        <span id="navPlayer">Player</span>
       </button>
       <button type="button" class="nav-tab" data-tab="search">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-        <span>Buscar</span>
+        <span id="navSearch">Search</span>
       </button>
       <button type="button" class="nav-tab" data-tab="lyrics">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h12M4 17h14"/></svg>
-        <span>Letras</span>
+        <span id="navLyrics">Lyrics</span>
       </button>
       <button type="button" class="nav-tab" data-tab="library">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
-        <span>Biblio</span>
+        <span id="navLib">Library</span>
       </button>
     </nav>
   </div>
@@ -668,7 +668,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     const audio = document.getElementById('phoneAudio');
 
     let mode = 'phone'; // 'phone' | 'pc'
-    let pcState = { current_track: null, is_playing: false, is_loading: false, current_time: 0, duration: 0, volume: 0.5, shuffle: false, repeat_mode: 'off', queue: [], queue_index: -1, favorite_ids: [] };
+    let pcState = { current_track: null, is_playing: false, is_loading: false, current_time: 0, duration: 0, volume: 0.5, shuffle: false, repeat_mode: 'off', queue: [], queue_index: -1, favorite_ids: [], ui_lang: null, lyrics_lang: null };
     let phoneTrack = null;
     let phoneQueue = [];
     let phoneIdx = -1;
@@ -689,6 +689,141 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     let lastPaletteSig = '';
     let lastCoverColorUrl = '';
     const coverPalCache = new Map();
+
+    // Auto-detect phone language (ES / EN) and stay in sync with desktop UI & lyrics language
+    const I18N = {
+      es: {
+        pageTitle: 'SolarHaze Móvil',
+        modePhone: 'En teléfono',
+        modePc: 'Controlar PC',
+        noTrack: 'Sin reproducción activa',
+        pickTrack: 'Elige una canción en Buscar o Biblio',
+        reconnecting: 'Reconectando con SolarHaze en PC...',
+        statusPhone: 'Audio en tu teléfono · LAN 0 ms',
+        statusPc: 'Controlando SolarHaze en tu PC',
+        searchPlaceholder: 'Buscar canciones o artistas...',
+        searchPrompt: 'Escribe para buscar en tu biblioteca y YouTube Music.',
+        searching: 'Buscando...',
+        noResults: 'Sin resultados.',
+        connError: 'Error de conexión.',
+        lyrOrig: 'Original',
+        lyrBoth: 'Traducido',
+        lyrOnly: (name) => 'Solo ' + name,
+        lyrEmpty: 'Reproduce una canción para ver letras y traducción.',
+        lyrLoading: 'Cargando letras y traducción...',
+        lyrUnavailable: 'Letra no disponible para esta pista.',
+        upNext: 'Siguientes en cola',
+        libFav: 'Favoritos',
+        libDisc: 'Descubrimiento',
+        libDl: 'Descargas',
+        libHist: 'Historial',
+        libLocal: 'Locales',
+        libLoading: 'Cargando biblioteca...',
+        libError: 'Error cargando biblioteca.',
+        libEmpty: 'Lista vacía.',
+        navPlayer: 'Player',
+        navSearch: 'Buscar',
+        navLyrics: 'Letras',
+        navLib: 'Biblio',
+        tapPlay: 'Toca Play para iniciar audio',
+        toastPhone: 'Reproduciendo en tu teléfono',
+        toastPc: 'Controlando SolarHaze en PC',
+        toastDl: (title) => 'Descargando "' + title + '" al teléfono...',
+        favAdded: 'Añadida a Favoritos',
+        favRemoved: 'Quitada de Favoritos',
+        untitled: 'Sin título',
+        langNames: { en: 'Inglés', es: 'Español', pt: 'Portugués', fr: 'Francés', de: 'Alemán', it: 'Italiano', ja: 'Japonés' }
+      },
+      en: {
+        pageTitle: 'SolarHaze Mobile',
+        modePhone: 'On Phone',
+        modePc: 'Control PC',
+        noTrack: 'Nothing playing',
+        pickTrack: 'Pick a song from Search or Library',
+        reconnecting: 'Reconnecting to SolarHaze on PC...',
+        statusPhone: 'Audio on your phone · LAN 0 ms',
+        statusPc: 'Controlling SolarHaze on PC',
+        searchPlaceholder: 'Search songs or artists...',
+        searchPrompt: 'Type to search your library and YouTube Music.',
+        searching: 'Searching...',
+        noResults: 'No results.',
+        connError: 'Connection error.',
+        lyrOrig: 'Original',
+        lyrBoth: 'Translated',
+        lyrOnly: (name) => name + ' Only',
+        lyrEmpty: 'Play a song to view lyrics and translation.',
+        lyrLoading: 'Loading lyrics & translation...',
+        lyrUnavailable: 'Lyrics unavailable for this track.',
+        upNext: 'Up Next',
+        libFav: 'Favorites',
+        libDisc: 'Discover',
+        libDl: 'Downloads',
+        libHist: 'History',
+        libLocal: 'Local',
+        libLoading: 'Loading library...',
+        libError: 'Failed to load library.',
+        libEmpty: 'Empty list.',
+        navPlayer: 'Player',
+        navSearch: 'Search',
+        navLyrics: 'Lyrics',
+        navLib: 'Library',
+        tapPlay: 'Tap Play to start audio',
+        toastPhone: 'Playing on your phone',
+        toastPc: 'Controlling SolarHaze on PC',
+        toastDl: (title) => 'Downloading "' + title + '" to phone...',
+        favAdded: 'Added to Favorites',
+        favRemoved: 'Removed from Favorites',
+        untitled: 'Untitled',
+        langNames: { en: 'English', es: 'Spanish', pt: 'Portuguese', fr: 'French', de: 'German', it: 'Italian', ja: 'Japanese' }
+      }
+    };
+    function detectPhoneLang() {
+      const list = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || 'en'];
+      for (const l of list) {
+        const s = String(l || '').toLowerCase();
+        if (s.startsWith('es')) return 'es';
+        if (s.startsWith('en')) return 'en';
+      }
+      return 'en';
+    }
+    let activeLang = detectPhoneLang();
+    let activeLyricsLang = activeLang;
+    function L() { return I18N[activeLang] || I18N.en; }
+    function applyTranslations() {
+      const d = L();
+      document.documentElement.lang = activeLang;
+      document.title = d.pageTitle;
+      const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+      setTxt('lblModePhone', d.modePhone);
+      setTxt('lblModePc', d.modePc);
+      setTxt('chipLyrOrig', d.lyrOrig);
+      setTxt('chipLyrBoth', d.lyrBoth);
+      const langLabel = (d.langNames && d.langNames[activeLyricsLang]) || activeLyricsLang.toUpperCase();
+      setTxt('chipLyrOnly', d.lyrOnly(langLabel));
+      setTxt('queueSecTitle', d.upNext);
+      setTxt('chipLibFav', d.libFav);
+      setTxt('chipLibDisc', d.libDisc);
+      setTxt('chipLibDl', d.libDl);
+      setTxt('chipLibHist', d.libHist);
+      setTxt('chipLibLocal', d.libLocal);
+      setTxt('navPlayer', d.navPlayer);
+      setTxt('navSearch', d.navSearch);
+      setTxt('navLyrics', d.navLyrics);
+      setTxt('navLib', d.navLib);
+      const si = document.getElementById('searchInput');
+      if (si) si.placeholder = d.searchPlaceholder;
+      if (!document.getElementById('searchInput')?.value?.trim()) {
+        const sr = document.getElementById('searchResults');
+        if (sr && !sr.querySelector('.track-item')) {
+          sr.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.62);font-size:13px;margin-top:28px;">' + d.searchPrompt + '</p>';
+        }
+      }
+      if (!lyricData) {
+        const hint = document.getElementById('lyricsEmptyHint');
+        if (hint) hint.textContent = d.lyrEmpty;
+      }
+    }
+    applyTranslations();
 
     const PLAY_SVG = '<path d="M8 5.6c0-1.08 1.18-1.74 2.1-1.18l9.1 5.48c.9.54.9 1.86 0 2.4l-9.1 5.48c-.92.56-2.1-.1-2.1-1.18V5.6z"/>';
     const PAUSE_SVG = '<rect x="6.5" y="5" width="3.8" height="14" rx="1.9"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.9"/>';
@@ -878,15 +1013,16 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       const curTime = mode === 'phone' ? (audio.currentTime || 0) : (pcState.current_time || 0);
       const dur = mode === 'phone' ? (audio.duration || t?.duration_seconds || 0) : (pcState.duration || t?.duration_seconds || 0);
 
-      document.getElementById('trackTitle').textContent = t ? t.title : 'Sin reproducción activa';
-      document.getElementById('trackArtist').textContent = t ? t.artist : 'Elige una canción en Buscar o Biblio';
+      const d = L();
+      document.getElementById('trackTitle').textContent = t ? t.title : d.noTrack;
+      document.getElementById('trackArtist').textContent = t ? t.artist : d.pickTrack;
       const dot = document.getElementById('statusDot');
       dot.classList.toggle('reconnecting', !isConnected);
       document.getElementById('statusLabel').textContent = !isConnected
-        ? 'Reconectando con SolarHaze en PC...'
+        ? d.reconnecting
         : mode === 'phone'
-        ? 'Audio en tu teléfono · LAN 0 ms'
-        : 'Controlando SolarHaze en tu PC';
+        ? d.statusPhone
+        : d.statusPc;
 
       const stage = document.getElementById('coverStage');
       const cov = coverSrc(t);
@@ -981,7 +1117,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       try {
         await audio.play();
       } catch {
-        showToast('Toca Play para iniciar audio');
+        showToast(L().tapPlay);
       } finally {
         phoneLoading = false;
         renderPlayer();
@@ -1003,7 +1139,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
           phoneIdx = pcState.queue_index >= 0 ? pcState.queue_index : phoneIdx;
           await playOnPhone(target, phoneQueue, phoneIdx, tSec);
         }
-        showToast('Reproduciendo en tu teléfono');
+        showToast(L().toastPhone);
       } else {
         const wasPlaying = !audio.paused && !audio.ended;
         const curSec = audio.currentTime || 0;
@@ -1012,7 +1148,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
         if (hadPhoneAudio) {
           await sendCommand({ action: 'transfer_to_pc', track: phoneTrack, time: curSec, play: wasPlaying });
         }
-        showToast('Controlando SolarHaze en PC');
+        showToast(L().toastPc);
       }
       renderPlayer();
     }
@@ -1031,7 +1167,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       if (!t) return;
       const btn = document.getElementById('btnDownloadPhone');
       btn.innerHTML = '<span class="spinner-sm"></span>';
-      showToast('Descargando "' + t.title + '" al teléfono...');
+      showToast(L().toastDl(t.title || ''));
       const a = document.createElement('a');
       a.href = downloadSrcFor(t);
       a.download = (t.artist ? t.artist + ' - ' : '') + (t.title || 'SolarHaze') + '.m4a';
@@ -1101,7 +1237,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
         }
         libCache = null;
         renderPlayer();
-        showToast(data.added ? 'Añadida a Favoritos' : 'Quitada de Favoritos');
+        showToast(data.added ? L().favAdded : L().favRemoved);
       } catch {
         if (had) favSet.add(t.id); else favSet.delete(t.id);
         renderPlayer();
@@ -1187,20 +1323,26 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     });
 
     async function ensureLyricsLoaded(t) {
-      const key = (t.title || '') + '::' + (t.artist || '');
+      const key = (t.title || '') + '::' + (t.artist || '') + '::' + activeLyricsLang;
       if (!t.title || lyricCacheKey === key) return;
       lyricCacheKey = key;
       lyricData = null;
-      document.getElementById('lyricsBox').innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.7);font-size:13px;">Cargando letras y traducción...</p>';
+      document.getElementById('lyricsBox').innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.7);font-size:13px;">' + L().lyrLoading + '</p>';
       try {
-        const p = new URLSearchParams({ title: t.title, artist: t.artist || '', duration: String(Math.round(t.duration_seconds || 0)), translate: '1' });
+        const p = new URLSearchParams({
+          title: t.title,
+          artist: t.artist || '',
+          duration: String(Math.round(t.duration_seconds || 0)),
+          translate: '1',
+          lang: activeLyricsLang
+        });
         if (TOKEN) p.set('t', TOKEN);
         const r = await fetch('/api/lyrics?' + p.toString(), { headers: authHeaders });
         if (!r.ok) throw new Error('no');
         lyricData = await r.json();
         renderLyrics();
       } catch {
-        document.getElementById('lyricsBox').innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.62);font-size:13px;">Letra no disponible para esta pista.</p>';
+        document.getElementById('lyricsBox').innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.62);font-size:13px;">' + L().lyrUnavailable + '</p>';
       }
     }
 
@@ -1314,7 +1456,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       meta.className = 'ti-meta';
       const tt = document.createElement('div');
       tt.className = 'ti-title';
-      tt.textContent = tr.title || 'Sin título';
+      tt.textContent = tr.title || L().untitled;
       const ts = document.createElement('div');
       ts.className = 'ti-sub';
       ts.textContent = tr.artist || '';
@@ -1341,19 +1483,19 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       if (!q) return;
       searchTimer = setTimeout(async () => {
         const box = document.getElementById('searchResults');
-        box.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.68);font-size:13px;">Buscando...</p>';
+        box.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.68);font-size:13px;">' + L().searching + '</p>';
         try {
           const r = await fetch('/api/search?q=' + encodeURIComponent(q) + (TOKEN ? '&t=' + encodeURIComponent(TOKEN) : ''), { headers: authHeaders });
           const data = await r.json();
           const all = [...(data.local_tracks || []), ...(data.online_tracks || [])];
           box.innerHTML = '';
           if (!all.length) {
-            box.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.6);font-size:13px;">Sin resultados.</p>';
+            box.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.6);font-size:13px;">' + L().noResults + '</p>';
             return;
           }
           all.forEach((tr, i) => box.appendChild(makeTrackRow(tr, all, i, false)));
         } catch {
-          box.innerHTML = '<p style="text-align:center;color:#fda4af;font-size:13px;">Error de conexión.</p>';
+          box.innerHTML = '<p style="text-align:center;color:#fda4af;font-size:13px;">' + L().connError + '</p>';
         }
       }, 320);
     });
@@ -1369,13 +1511,13 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
 
     async function loadLibrary() {
       if (libCache) return renderLib();
-      document.getElementById('libList').innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.7);font-size:13px;">Cargando biblioteca...</p>';
+      document.getElementById('libList').innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.7);font-size:13px;">' + L().libLoading + '</p>';
       try {
         const r = await fetch('/api/library' + (TOKEN ? '?t=' + encodeURIComponent(TOKEN) : ''), { headers: authHeaders });
         libCache = await r.json();
         renderLib();
       } catch {
-        document.getElementById('libList').innerHTML = '<p style="text-align:center;color:#fda4af;font-size:13px;">Error cargando biblioteca.</p>';
+        document.getElementById('libList').innerHTML = '<p style="text-align:center;color:#fda4af;font-size:13px;">' + L().libError + '</p>';
       }
     }
 
@@ -1385,7 +1527,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       const list = libCache[activeLibTab] || [];
       box.innerHTML = '';
       if (!list.length) {
-        box.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.6);font-size:13px;margin-top:20px;">Lista vacía.</p>';
+        box.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.6);font-size:13px;margin-top:20px;">' + L().libEmpty + '</p>';
         return;
       }
       const cur = activeTrack();
@@ -1398,6 +1540,22 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       pcState = st;
       pcBaseTime = Number(st.current_time || 0);
       pcBaseAt = Date.now();
+      let langChanged = false;
+      if (st.ui_lang === 'es' || st.ui_lang === 'en') {
+        if (activeLang !== st.ui_lang) {
+          activeLang = st.ui_lang;
+          langChanged = true;
+        }
+      }
+      const nextLyricsLang = (st.lyrics_lang && st.lyrics_lang !== 'auto') ? st.lyrics_lang : activeLang;
+      if (nextLyricsLang !== activeLyricsLang) {
+        activeLyricsLang = nextLyricsLang;
+        lyricCacheKey = '';
+        langChanged = true;
+      }
+      if (langChanged) {
+        applyTranslations();
+      }
       if (Array.isArray(st.favorite_ids)) {
         favSet = new Set(st.favorite_ids);
       }

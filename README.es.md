@@ -62,7 +62,8 @@ La mayoría de los reproductores modernos usan Electron (empaquetando un navegad
 | **Peso del programa** | `~15.7 MB` Windows `.exe` / `~6.8 MB` Linux `.deb` | `120 – 220 MB` |
 | **Cuentas / Rastreo** | Ninguno — 100% local en SQLite | Cuenta obligatoria / telemetría |
 | **Híbrido Local + Online** | Carpetas locales (`FLAC/MP3/M4A/Opus/OGG/WAV`) + streaming | Normalmente solo uno u otro |
-| **Letras sincronizadas + Traducción** | Integrado (LRCLIB + traducción en vivo + Romaji japonés) | Plan de pago o plugin externo |
+| **Letras sincronizadas + Traducción** | Integrado (LRCLIB + traducción automática en 7 idiomas + Romaji japonés) | Plan de pago o plugin externo |
+| **Idioma de la interfaz** | **Español e Inglés** automáticos según tu dispositivo (escritorio + móvil) | Variable |
 | **Móvil por Wi-Fi (LAN)** | Web app integrada (`solarhaze.local` + QR), sin app extra | App móvil separada + nube |
 | **Discord Rich Presence** | IPC nativo en Rust (Windows + Linux nativo / Flatpak / Snap) | Programa externo o extensión |
 | **Actualizaciones** | 1 clic integrado en Windows `.exe` y Linux `.AppImage` (sin `sudo`) | Descarga manual de instalador completo |
@@ -99,6 +100,7 @@ Implementado desde cero en Rust sobre Named Pipes en Windows y sockets Unix en L
 <br />
 
 ### Más detalles pensados para el día a día
+- **Bilingüe automático (Español e Inglés)**: Detecta el idioma de tu sistema al abrirse (en escritorio y en el cliente web móvil) y permite cambiarlo al instante en **Ajustes**, adaptando también la traducción de letras automáticamente.
 - **Estética Liquid Gel + Modo Ligero**: El fondo se adapta automáticamente a los colores de la carátula; si usas un portátil modesto, activa **Modo Ligero** en un clic para ahorrar GPU.
 - **Descargas Offline completas**: Guarda canciones online en tu disco con carátula, etiquetas y letras incrustadas directamente en el archivo para reproducirlas en 0 ms sin internet.
 - **Tus propias playlists de Spotify**: Pega cualquier playlist pública (como tu *Descubrimiento Semanal*) en **Descubrimiento** o **Ajustes**, guardada únicamente en tu equipo.

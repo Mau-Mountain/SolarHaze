@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { DiscordIcon, HeadphonesIcon, RefreshIcon, CheckIcon } from './SolarIcons'
 import emblemImg from '../assets/solar-emblem.png'
+import { useI18n } from '../i18n'
 
 function formatTime(sec) {
   if (!sec || isNaN(sec) || sec < 0) return '0:00'
@@ -19,6 +20,7 @@ export default function DiscordSettingsCard({
   onUpdateConfig,
   onReconnect
 }) {
+  const { t } = useI18n()
   const enabled = status?.enabled ?? true
   const connected = status?.connected ?? false
   const username = status?.discord_username || null
@@ -68,8 +70,8 @@ export default function DiscordSettingsCard({
   }
 
   // Datos para la vista previa en vivo estilo tarjeta de Spotify en Discord
-  const previewTitle = currentTrack?.title || status?.active_title || 'Tu canción actual'
-  const previewArtist = currentTrack?.artist || status?.active_artist || 'Artista'
+  const previewTitle = currentTrack?.title || status?.active_title || t('dc_preview_track')
+  const previewArtist = currentTrack?.artist || status?.active_artist || t('dc_preview_artist')
   const previewAlbum =
     (currentTrack?.album &&
       !['local', 'unknown', 'desconocido', 'youtube', 'youtube music', 'online'].includes(
@@ -86,10 +88,10 @@ export default function DiscordSettingsCard({
 
   const memberLine =
     displayMode === 'artist'
-      ? `Escuchando ${previewArtist}`
+      ? t('dc_listening_x', { name: previewArtist })
       : displayMode === 'song'
-      ? `Escuchando ${previewTitle}`
-      : 'Escuchando SolarHaze'
+      ? t('dc_listening_x', { name: previewTitle })
+      : t('dc_listening_header')
 
   const hasPreviewBtn = showButtons && Boolean(musicUrl || status?.active_music_url || currentTrack?.video_id)
 
@@ -134,16 +136,16 @@ export default function DiscordSettingsCard({
                   }`}
                 />
                 {!enabled
-                  ? 'Desactivado'
+                  ? t('dc_status_off')
                   : connected
                   ? username
-                    ? `Conectado · ${username}`
-                    : 'Conectado a Discord'
-                  : 'Esperando a Discord'}
+                    ? t('dc_status_user', { user: username })
+                    : t('dc_status_connected')
+                  : t('dc_status_waiting')}
               </span>
             </div>
             <p className="text-[11.5px] text-white/65 mt-0.5 leading-snug">
-              Muestra tu canción, portada y progreso en vivo en Discord igual que Spotify.
+              {t('dc_subtitle')}
             </p>
           </div>
         </div>
@@ -154,7 +156,7 @@ export default function DiscordSettingsCard({
               type="button"
               disabled={busy}
               onClick={handleReconnectClick}
-              title="Reconectar con Discord"
+              title={t('dc_reconnect')}
               className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/22 text-white/85 flex items-center justify-center border border-white/15 cursor-pointer disabled:opacity-50"
             >
               <RefreshIcon size={13} />
@@ -168,7 +170,7 @@ export default function DiscordSettingsCard({
               enabled ? 'sh-nav-active' : 'bg-white/16 text-white/80 hover:bg-white/24'
             }`}
           >
-            {enabled ? 'Activado' : 'Desactivado'}
+            {enabled ? t('dc_enabled') : t('dc_disabled')}
           </button>
         </div>
       </div>
@@ -187,16 +189,16 @@ export default function DiscordSettingsCard({
         <div className="flex items-center justify-between gap-2 mb-2.5">
           <span className="inline-flex items-center gap-1.5 text-[10.5px] font-extrabold uppercase tracking-[0.06em] text-white/75">
             <HeadphonesIcon size={12} />
-            <span>Escuchando SolarHaze</span>
+            <span>{t('dc_listening_header')}</span>
           </span>
           <span className="text-[10.5px] text-[#949BA4] truncate max-w-[230px]">
-            Lista: <strong className="text-white/85 font-semibold">{memberLine}</strong>
+            {t('dc_member_list')} <strong className="text-white/85 font-semibold">{memberLine}</strong>
           </span>
         </div>
 
         {previewHiddenByPause ? (
           <div className="py-3 text-center text-[11.5px] text-white/55">
-            Pausado — oculto en tu perfil de Discord (comportamiento estilo Spotify).
+            {t('dc_paused_hidden')}
           </div>
         ) : (
           <div className="flex items-center gap-3.5">
@@ -214,7 +216,7 @@ export default function DiscordSettingsCard({
                 {previewTitle}
               </p>
               <p className="text-[12px] text-[#DBDEE1] truncate leading-snug">
-                {previewPaused ? `${previewArtist} · En pausa` : previewArtist}
+                {previewPaused ? t('dc_paused_suffix', { artist: previewArtist }) : previewArtist}
               </p>
               <p className="text-[11px] text-[#949BA4] truncate leading-snug">{previewAlbum}</p>
 
@@ -242,7 +244,7 @@ export default function DiscordSettingsCard({
         {!previewHiddenByPause && hasPreviewBtn && (
           <div className="mt-2.5 pt-2 border-t border-white/8">
             <div className="w-full py-1.5 rounded-[7px] bg-white/[0.1] text-center text-[11.5px] font-semibold text-white/85">
-              Escuchar en YouTube Music
+              {t('dc_ytm_btn')}
             </div>
           </div>
         )}
@@ -257,12 +259,12 @@ export default function DiscordSettingsCard({
       {/* Opciones de visualización estilo Spotify */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div className="p-3 rounded-[14px] bg-black/20 border border-white/12 flex flex-col gap-2">
-          <p className="text-[11.5px] font-bold text-white/90">Texto en lista de amigos</p>
+          <p className="text-[11.5px] font-bold text-white/90">{t('dc_friend_text')}</p>
           <div className="grid grid-cols-3 gap-1 p-1 rounded-full bg-black/30 border border-white/10">
             {[
               { id: 'app', label: 'SolarHaze' },
-              { id: 'artist', label: 'Artista' },
-              { id: 'song', label: 'Canción' }
+              { id: 'artist', label: t('dc_opt_artist') },
+              { id: 'song', label: t('dc_opt_song') }
             ].map((opt) => (
               <button
                 key={opt.id}
@@ -284,7 +286,7 @@ export default function DiscordSettingsCard({
         <div className="p-3 rounded-[14px] bg-black/20 border border-white/12 flex flex-col justify-between gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11.5px] font-semibold text-white/88">
-              Ocultar al pausar (Spotify)
+              {t('dc_hide_paused')}
             </span>
             <button
               type="button"
@@ -294,12 +296,12 @@ export default function DiscordSettingsCard({
                 hideWhenPaused ? 'sh-nav-active' : 'bg-white/15 text-white/75'
               }`}
             >
-              {hideWhenPaused ? 'Sí' : 'No'}
+              {hideWhenPaused ? t('dc_yes') : t('dc_no')}
             </button>
           </div>
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11.5px] font-semibold text-white/88">
-              Botón YouTube Music
+              {t('dc_show_ytm_btn')}
             </span>
             <button
               type="button"
@@ -309,7 +311,7 @@ export default function DiscordSettingsCard({
                 showButtons ? 'sh-nav-active' : 'bg-white/15 text-white/75'
               }`}
             >
-              {showButtons ? 'Sí' : 'No'}
+              {showButtons ? t('dc_yes') : t('dc_no')}
             </button>
           </div>
         </div>
@@ -323,8 +325,8 @@ export default function DiscordSettingsCard({
           className="self-start text-[11px] font-semibold text-white/55 hover:text-white/90 bg-transparent border-none cursor-pointer p-0"
         >
           {showAdvanced
-            ? 'Ocultar Application ID de Discord'
-            : `Application ID: ${savedClientId} · Editar`}
+            ? t('dc_hide_appid')
+            : t('dc_edit_appid', { id: savedClientId })}
         </button>
 
         {showAdvanced && (
@@ -342,7 +344,7 @@ export default function DiscordSettingsCard({
               className="sh-pill-btn px-3.5 py-1.5 text-[11.5px] font-bold inline-flex items-center gap-1.5"
             >
               <CheckIcon size={12} />
-              <span>Guardar</span>
+              <span>{t('dc_save')}</span>
             </button>
           </form>
         )}

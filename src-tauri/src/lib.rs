@@ -375,25 +375,47 @@ async fn update_user_preferences(
     discover_playlist_url: String,
     youtube_region: String,
     lyrics_lang: String,
+    ui_lang: Option<String>,
+    resolved_lang: Option<String>,
 ) -> Result<UserPreferences, String> {
     let db = state.db.clone();
+    let ui_lang_val = ui_lang.unwrap_or_else(|| "auto".into());
     let prefs = tokio::task::spawn_blocking(move || {
-        db.save_user_preferences(&discover_playlist_url, &youtube_region, &lyrics_lang)
+        db.save_user_preferences(
+            &discover_playlist_url,
+            &youtube_region,
+            &lyrics_lang,
+            &ui_lang_val,
+        )
     })
     .await
     .map_err(|e| e.to_string())??;
 
     state.yt.set_region(&prefs.youtube_region);
+    let effective_lang = resolved_lang
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if prefs.ui_lang == "es" || prefs.ui_lang == "en" {
+                prefs.ui_lang.as_str()
+            } else {
+                "en"
+            }
+        });
+    state.yt.set_language(effective_lang);
     state.logger.info(
         "settings",
         &format!(
-            "Preferencias actualizadas (región: {}, letras: {}, playlist: {})",
+            "Preferences updated (ui: {}/{}, region: {}, lyrics: {}, playlist: {})",
+            prefs.ui_lang,
+            effective_lang,
             prefs.youtube_region,
             prefs.lyrics_lang,
             if prefs.discover_playlist_url.is_empty() {
-                "sin definir"
+                "unset"
             } else {
-                "configurada"
+                "configured"
             }
         ),
     );
@@ -482,7 +504,12 @@ async fn translate_lyrics(
     lines: Vec<LyricsLine>,
     target_lang: Option<String>,
 ) -> Result<TranslatedLyricsResponse, String> {
-    let lang = target_lang.unwrap_or_else(|| "es".into());
+    let lang = target_lang
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        .map(|s| s.to_lowercase())
+        .unwrap_or_else(|| state.yt.current_language());
     lyrics::translate_and_romanize_lyrics(&state.yt.client, &state.db, &track_key, &lines, &lang)
         .await
 }
@@ -696,6 +723,9 @@ pub fn run() {
     let yt = YouTubeEngine::new(client);
     let init_prefs = db.get_user_preferences();
     yt.set_region(&init_prefs.youtube_region);
+    if init_prefs.ui_lang == "es" || init_prefs.ui_lang == "en" {
+        yt.set_language(&init_prefs.ui_lang);
+    }
     let yt_warm = yt.clone();
 
     // Escaneo inicial ligero en segundo plano si se importaron carpetas de Aura Player y aún no hay pistas locales

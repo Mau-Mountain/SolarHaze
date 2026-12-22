@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react'
+import { useI18n } from '../i18n'
 import {
   PlayIcon,
   PauseIcon,
@@ -52,6 +53,7 @@ export default function FloatingMiniPlayer({
   mobileClients = 0,
   onOpenMobile
 }) {
+  const { t, effectiveLyricsLang, targetLangName } = useI18n()
   const capsuleRef = useRef(null)
   const scrubberRef = useRef(null)
   const volRef = useRef(null)
@@ -103,7 +105,7 @@ export default function FloatingMiniPlayer({
           <>
             <div
               onClick={onOpenFullscreen}
-              title="Pantalla completa"
+              title={t('np_fullscreen')}
               className="w-[44px] h-[44px] rounded-full overflow-hidden shrink-0 cursor-pointer transition-transform duration-250 hover:scale-106"
               style={{
                 border: '1.5px solid rgba(255,255,255,0.55)',
@@ -132,7 +134,7 @@ export default function FloatingMiniPlayer({
             <button
               type="button"
               onClick={() => onToggleFavorite?.(track)}
-              title={isFavorite ? 'Quitar de favoritos' : 'Añadir a favoritos'}
+              title={isFavorite ? t('track_fav_remove') : t('track_fav_add')}
               className="p-1.5 rounded-full bg-transparent hover:bg-white/12 text-white/75 hover:text-white border-none cursor-pointer transition-transform active:scale-90"
             >
               <HeartIcon active={isFavorite} size={17} />
@@ -142,7 +144,7 @@ export default function FloatingMiniPlayer({
                 type="button"
                 disabled={isDownloading}
                 onClick={() => onDownload?.(track)}
-                title={isDownloaded ? 'Descargada offline (0 ms)' : 'Descargar offline'}
+                title={isDownloaded ? t('track_dl_done') : t('track_dl_action')}
                 className="p-1.5 rounded-full bg-transparent hover:bg-white/12 text-white/75 hover:text-white border-none cursor-pointer transition-transform active:scale-90 disabled:opacity-50"
               >
                 <DownloadIcon downloaded={isDownloaded} spinning={isDownloading} size={17} />
@@ -152,7 +154,7 @@ export default function FloatingMiniPlayer({
         ) : (
           <div className="flex items-center gap-3 text-white/60 text-xs">
             <div className="w-[42px] h-[42px] rounded-full bg-white/10 border border-white/25" />
-            <span>Sin reproducción activa</span>
+            <span>{t('mp_no_track')}</span>
           </div>
         )}
       </div>
@@ -163,7 +165,7 @@ export default function FloatingMiniPlayer({
           <button
             type="button"
             onClick={onToggleShuffle}
-            title="Aleatorio"
+            title={t('mp_shuffle')}
             className="p-1 text-white/75 hover:text-white bg-transparent border-none cursor-pointer transition-colors"
           >
             <ShuffleIcon active={shuffle} size={15} />
@@ -171,7 +173,7 @@ export default function FloatingMiniPlayer({
           <button
             type="button"
             onClick={onPrevious}
-            title="Anterior"
+            title={t('mp_prev')}
             className="p-1 text-white/85 hover:text-white bg-transparent border-none cursor-pointer transition-transform active:scale-90"
           >
             <PrevIcon size={16} />
@@ -179,7 +181,7 @@ export default function FloatingMiniPlayer({
           <button
             type="button"
             onClick={onTogglePlay}
-            title={isLoading ? 'Cargando / Reintentar' : isPlaying ? 'Pausar' : 'Reproducir'}
+            title={isLoading ? t('mp_loading_retry') : isPlaying ? t('mp_pause') : t('mp_play')}
             className="sh-play-orb w-[36px] h-[36px]"
           >
             {isLoading ? (
@@ -193,7 +195,7 @@ export default function FloatingMiniPlayer({
           <button
             type="button"
             onClick={onNext}
-            title="Siguiente"
+            title={t('mp_next')}
             className="p-1 text-white/85 hover:text-white bg-transparent border-none cursor-pointer transition-transform active:scale-90"
           >
             <NextIcon size={16} />
@@ -201,7 +203,7 @@ export default function FloatingMiniPlayer({
           <button
             type="button"
             onClick={onCycleRepeat}
-            title={`Repetir: ${repeatMode}`}
+            title={t('mp_repeat', { mode: repeatMode })}
             className="p-1 text-white/75 hover:text-white bg-transparent border-none cursor-pointer transition-colors"
           >
             <RepeatIcon mode={repeatMode} size={15} />
@@ -244,17 +246,21 @@ export default function FloatingMiniPlayer({
         <button
           type="button"
           onClick={onOpenLyrics}
-          title="Abrir letras sincronizadas"
+          title={t('mp_lyrics_title')}
           className="h-[30px] px-2.5 rounded-full bg-white/[0.11] hover:bg-white/[0.22] border border-white/25 text-white/92 hover:text-white font-semibold cursor-pointer transition-colors flex items-center gap-1.5"
         >
           <LyricsLinesIcon size={14} />
-          <span>Letras</span>
+          <span>{t('mp_lyrics_btn')}</span>
         </button>
 
         <button
           type="button"
           onClick={onToggleTranslate}
-          title={translateActive ? 'Traducción al español activa (clic para cambiar)' : 'Traducir letras al español + Romaji'}
+          title={
+            translateActive
+              ? t('mp_translate_on', { lang: targetLangName })
+              : t('mp_translate_off', { lang: targetLangName })
+          }
           className={`h-[30px] px-2.5 rounded-full border font-bold cursor-pointer transition-all flex items-center gap-1.5 ${
             translateActive
               ? 'sh-nav-active border-white/80'
@@ -262,14 +268,18 @@ export default function FloatingMiniPlayer({
           }`}
         >
           <TranslateIcon size={14} />
-          <span className="text-[11px]">{isTranslating ? '...' : 'ES'}</span>
+          <span className="text-[11px]">{isTranslating ? '...' : (effectiveLyricsLang || 'en').toUpperCase()}</span>
         </button>
 
         <button
           type="button"
           onClick={onOpenMobile}
-          title={mobileRunning ? `Conectar teléfono (${mobileClients} conectado/s)` : 'Escuchar o controlar desde tu teléfono (QR)'}
-          aria-label="Conectar teléfono"
+          title={
+            mobileRunning
+              ? t('mp_mobile_running', { count: mobileClients })
+              : t('mp_mobile_idle')
+          }
+          aria-label={t('mp_mobile_aria')}
           className={`relative w-[30px] h-[30px] rounded-full border flex items-center justify-center cursor-pointer transition-all ${
             mobileRunning
               ? 'bg-sky-400/28 border-sky-300/70 text-white shadow-[0_0_12px_rgba(56,189,248,0.45)]'
@@ -285,7 +295,7 @@ export default function FloatingMiniPlayer({
         <button
           type="button"
           onClick={() => onVolumeChange(volume > 0 ? 0 : 0.5)}
-          title="Silenciar / Activar volumen"
+          title={t('mp_mute_toggle')}
           className="p-1 text-white/85 hover:text-white bg-transparent border-none cursor-pointer"
         >
           <VolumeIcon muted={volume === 0} size={16} />
@@ -309,7 +319,7 @@ export default function FloatingMiniPlayer({
           onPointerCancel={() => setVolDragging(false)}
           onLostPointerCapture={() => setVolDragging(false)}
           className="w-[74px] h-5 flex items-center cursor-pointer group"
-          title={`Volumen ${volPct}%`}
+          title={t('mp_volume', { pct: volPct })}
         >
           <div className="w-full h-[5px] group-hover:h-[7px] transition-all rounded-full bg-white/22 overflow-hidden">
             <div

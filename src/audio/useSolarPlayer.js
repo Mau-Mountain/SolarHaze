@@ -13,7 +13,7 @@ function shuffleList(arr) {
   return copy
 }
 
-export default function useSolarPlayer() {
+export default function useSolarPlayer(t = null) {
   const audioRef = useRef(new Audio())
   const [currentTrack, setCurrentTrack] = useState(null)
   const [streamMeta, setStreamMeta] = useState(null)
@@ -262,10 +262,14 @@ export default function useSolarPlayer() {
         setIsPlaying(false)
         const errDetail = err?.message || String(err)
         solarApi.logFrontendEvent('ERROR', 'player', `Fallo reproducción "${track.title}" - ${track.artist}`, errDetail)
-        showError(`No se pudo reproducir "${track.title}"`)
+        showError(
+          t
+            ? t('player_err_play', { title: track.title })
+            : `Could not play "${track.title}"`
+        )
       }
     },
-    [clearStallTimer, playWithTimeout, prefetchUpcoming, showError, shuffle]
+    [clearStallTimer, playWithTimeout, prefetchUpcoming, showError, shuffle, t]
   )
 
   useEffect(() => {
@@ -368,7 +372,7 @@ export default function useSolarPlayer() {
           setIsPlaying(false)
           audio.pause()
           solarApi.logFrontendEvent('ERROR', 'player', `Stream detenido definitivamente en "${cur.title}"`, `t=${snap.toFixed(1)}s`)
-          showError('Conexión de stream detenida')
+          showError(t ? t('player_err_stall') : 'Stream connection stalled')
         }
       }, STALL_WATCHDOG_MS)
     }
