@@ -17,8 +17,9 @@ import {
 
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00'
-  const m = Math.floor(sec / 60)
-  const s = Math.floor(sec % 60)
+  const total = Math.round(sec)
+  const m = Math.floor(total / 60)
+  const s = total % 60
   return `${m}:${s < 10 ? '0' : ''}${s}`
 }
 
@@ -103,10 +104,12 @@ export default function FloatingMiniPlayer({
       <div className="flex items-center gap-3 min-w-0 w-full justify-self-start">
         {track ? (
           <>
-            <div
+            <button
+              type="button"
               onClick={onOpenFullscreen}
               title={t('np_fullscreen')}
-              className="w-[44px] h-[44px] rounded-full overflow-hidden shrink-0 cursor-pointer transition-transform duration-250 hover:scale-106"
+              aria-label={t('np_fullscreen')}
+              className="w-[44px] h-[44px] rounded-full overflow-hidden shrink-0 cursor-pointer transition-transform duration-250 hover:scale-106 p-0 bg-transparent"
               style={{
                 border: '1.5px solid rgba(255,255,255,0.55)',
                 boxShadow: '0 6px 16px rgba(0,0,0,0.34)'
@@ -120,13 +123,15 @@ export default function FloatingMiniPlayer({
                   style={{ background: 'radial-gradient(circle, #fff 0%, #a855f7 35%, #3b82f6 80%)' }}
                 />
               )}
-            </div>
+            </button>
             <div className="min-w-0 flex-1">
-              <p className="text-[13px] font-bold text-white truncate leading-tight">{track.title}</p>
+              <p title={track.title} className="text-[13px] font-bold text-white truncate leading-tight">{track.title}</p>
               <button
                 type="button"
-                onClick={() => track.artist && onArtistClick?.(track.artist)}
-                className="text-[11px] text-white/70 hover:text-[#7DD3FC] truncate block max-w-full cursor-pointer bg-transparent border-none text-left mt-0.5"
+                onClick={() => track.artist && onArtistClick?.({ name: track.artist })}
+                title={track.artist}
+                aria-label={t('aria_open_artist', { artist: track.artist || '' })}
+                className="text-[11px] text-white/80 hover:text-[#7DD3FC] truncate block max-w-full cursor-pointer bg-transparent border-none text-left mt-0.5"
               >
                 {track.artist}
               </button>
@@ -135,7 +140,9 @@ export default function FloatingMiniPlayer({
               type="button"
               onClick={() => onToggleFavorite?.(track)}
               title={isFavorite ? t('track_fav_remove') : t('track_fav_add')}
-              className="p-1.5 rounded-full bg-transparent hover:bg-white/12 text-white/75 hover:text-white border-none cursor-pointer transition-transform active:scale-90"
+              aria-label={isFavorite ? t('track_fav_remove') : t('track_fav_add')}
+              aria-pressed={Boolean(isFavorite)}
+              className="p-1.5 rounded-full bg-transparent hover:bg-white/12 text-white/80 hover:text-white border-none cursor-pointer transition-transform active:scale-90"
             >
               <HeartIcon active={isFavorite} size={17} />
             </button>
@@ -145,7 +152,8 @@ export default function FloatingMiniPlayer({
                 disabled={isDownloading}
                 onClick={() => onDownload?.(track)}
                 title={isDownloaded ? t('track_dl_done') : t('track_dl_action')}
-                className="p-1.5 rounded-full bg-transparent hover:bg-white/12 text-white/75 hover:text-white border-none cursor-pointer transition-transform active:scale-90 disabled:opacity-50"
+                aria-label={isDownloaded ? t('track_dl_done') : t('track_dl_action')}
+                className="p-1.5 rounded-full bg-transparent hover:bg-white/12 text-white/80 hover:text-white border-none cursor-pointer transition-transform active:scale-90 disabled:opacity-50"
               >
                 <DownloadIcon downloaded={isDownloaded} spinning={isDownloading} size={17} />
               </button>
@@ -166,7 +174,9 @@ export default function FloatingMiniPlayer({
             type="button"
             onClick={onToggleShuffle}
             title={t('mp_shuffle')}
-            className="p-1 text-white/75 hover:text-white bg-transparent border-none cursor-pointer transition-colors"
+            aria-label={t('mp_shuffle')}
+            aria-pressed={Boolean(shuffle)}
+            className="p-1 text-white/80 hover:text-white bg-transparent border-none cursor-pointer transition-colors"
           >
             <ShuffleIcon active={shuffle} size={15} />
           </button>
@@ -174,7 +184,8 @@ export default function FloatingMiniPlayer({
             type="button"
             onClick={onPrevious}
             title={t('mp_prev')}
-            className="p-1 text-white/85 hover:text-white bg-transparent border-none cursor-pointer transition-transform active:scale-90"
+            aria-label={t('mp_prev')}
+            className="p-1 text-white/90 hover:text-white bg-transparent border-none cursor-pointer transition-transform active:scale-90"
           >
             <PrevIcon size={16} />
           </button>
@@ -182,6 +193,7 @@ export default function FloatingMiniPlayer({
             type="button"
             onClick={onTogglePlay}
             title={isLoading ? t('mp_loading_retry') : isPlaying ? t('mp_pause') : t('mp_play')}
+            aria-label={isLoading ? t('mp_loading_retry') : isPlaying ? t('mp_pause') : t('mp_play')}
             className="sh-play-orb w-[36px] h-[36px]"
           >
             {isLoading ? (
@@ -196,7 +208,8 @@ export default function FloatingMiniPlayer({
             type="button"
             onClick={onNext}
             title={t('mp_next')}
-            className="p-1 text-white/85 hover:text-white bg-transparent border-none cursor-pointer transition-transform active:scale-90"
+            aria-label={t('mp_next')}
+            className="p-1 text-white/90 hover:text-white bg-transparent border-none cursor-pointer transition-transform active:scale-90"
           >
             <NextIcon size={16} />
           </button>
@@ -204,7 +217,8 @@ export default function FloatingMiniPlayer({
             type="button"
             onClick={onCycleRepeat}
             title={t('mp_repeat', { mode: repeatMode })}
-            className="p-1 text-white/75 hover:text-white bg-transparent border-none cursor-pointer transition-colors"
+            aria-label={t('mp_repeat', { mode: repeatMode })}
+            className="p-1 text-white/80 hover:text-white bg-transparent border-none cursor-pointer transition-colors"
           >
             <RepeatIcon mode={repeatMode} size={15} />
           </button>
@@ -247,6 +261,7 @@ export default function FloatingMiniPlayer({
           type="button"
           onClick={onOpenLyrics}
           title={t('mp_lyrics_title')}
+          aria-label={t('mp_lyrics_title')}
           className="h-[30px] px-2 xl:px-2.5 rounded-full bg-white/[0.11] hover:bg-white/[0.22] border border-white/25 text-white/92 hover:text-white font-semibold cursor-pointer transition-colors flex items-center gap-1.5 shrink-0"
         >
           <LyricsLinesIcon size={14} />
@@ -261,6 +276,12 @@ export default function FloatingMiniPlayer({
               ? t('mp_translate_on', { lang: targetLangName })
               : t('mp_translate_off', { lang: targetLangName })
           }
+          aria-label={
+            translateActive
+              ? t('mp_translate_on', { lang: targetLangName })
+              : t('mp_translate_off', { lang: targetLangName })
+          }
+          aria-pressed={Boolean(translateActive)}
           className={`h-[30px] px-2 xl:px-2.5 rounded-full border font-bold cursor-pointer transition-all flex items-center gap-1.5 shrink-0 ${
             translateActive
               ? 'sh-nav-active border-white/80'
@@ -296,7 +317,8 @@ export default function FloatingMiniPlayer({
           type="button"
           onClick={() => onVolumeChange(volume > 0 ? 0 : 0.5)}
           title={t('mp_mute_toggle')}
-          className="p-1 text-white/85 hover:text-white bg-transparent border-none cursor-pointer shrink-0"
+          aria-label={t('mp_mute_toggle')}
+          className="p-1 text-white/90 hover:text-white bg-transparent border-none cursor-pointer shrink-0"
         >
           <VolumeIcon muted={volume === 0} size={16} />
         </button>

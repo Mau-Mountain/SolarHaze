@@ -56,6 +56,8 @@ pub struct SearchBundle {
     pub online_tracks: Vec<Track>,
     pub online_artists: Vec<ArtistSummary>,
     pub online_albums: Vec<AlbumSummary>,
+    #[serde(default)]
+    pub online_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +81,10 @@ pub struct StreamResolution {
     pub music_url: Option<String>,
     pub resolved_title: Option<String>,
     pub resolved_artist: Option<String>,
+    #[serde(default)]
+    pub resolved_cover: Option<String>,
+    #[serde(default)]
+    pub resolved_duration: Option<f64>,
     pub source_label: String,
     pub is_local: bool,
     pub elapsed_ms: u128,
@@ -101,7 +107,13 @@ pub struct ArtistProfile {
     pub banner: Option<String>,
     pub bio: Option<String>,
     pub bio_source: Option<String>,
+    #[serde(default)]
+    pub bio_url: Option<String>,
     pub listeners: Option<String>,
+    #[serde(default)]
+    pub listeners_source: Option<String>,
+    #[serde(default)]
+    pub not_found: bool,
     pub genres: Vec<String>,
     pub songs: Vec<Track>,
 }

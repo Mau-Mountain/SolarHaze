@@ -1,6 +1,6 @@
 [package]
 name = "solarhaze"
-version = "1.2.0"
+version = "1.2.1"
 description = "SolarHaze — Reproductor Musical Liquid Gel en Rust"
 authors = ["SolarHaze"]
 edition = "2021"

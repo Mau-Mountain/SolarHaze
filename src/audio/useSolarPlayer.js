@@ -116,6 +116,9 @@ export default function useSolarPlayer(t = null) {
   const repeatRef = useRef(repeatMode)
   const currentTrackRef = useRef(currentTrack)
   const requestTokenRef = useRef(null)
+  const inFlightPlayRef = useRef({ key: null, at: 0 })
+  const playReqSeqRef = useRef(0)
+  const activePerfRef = useRef(null)
   const retryCountRef = useRef(0)
   const isResettingRef = useRef(false)
   const isHandlingPlayRef = useRef(false)
@@ -266,6 +269,18 @@ export default function useSolarPlayer(t = null) {
   const playTrack = useCallback(
     async (track, trackList = [], startIndex = 0, { forceFresh = false, resetRetries = false, startTime = 0, autoPlay = true } = {}) => {
       if (!track) return
+      // SH-03: deduplicar doble clic o solicitudes simultáneas en vuelo para la MISMA pista (sin bloquear nunca una pista distinta ni reintento explícito)
+      const dedupKey = track.video_id || track.id || `${track.artist}::${track.title}`
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      if (
+        !forceFresh &&
+        inFlightPlayRef.current.key === dedupKey &&
+        nowPerf - inFlightPlayRef.current.at < 1400
+      ) {
+        return
+      }
+      inFlightPlayRef.current = { key: dedupKey, at: nowPerf }
+
       clearStallTimer()
       if (pendingSeekCleanupRef.current) {
         pendingSeekCleanupRef.current()
@@ -278,8 +293,28 @@ export default function useSolarPlayer(t = null) {
 
       const audio = audioRef.current
       const token = Symbol('solar-play')
+      const reqId = `req-${++playReqSeqRef.current}`
       requestTokenRef.current = token
       retryCountRef.current = forceFresh && !resetRetries ? retryCountRef.current + 1 : 0
+
+      // Instrumentación de tiempos reales click -> resolve -> loadedmetadata -> playing -> first timeupdate (estándar QA §3)
+      activePerfRef.current = {
+        reqId,
+        token,
+        trackId: track.id,
+        title: track.title,
+        isOnline: Boolean(track.is_online),
+        isDownload: Boolean(track.is_download),
+        clickAt: nowPerf,
+        resolveMs: null,
+        loadedMetadataMs: null,
+        playingMs: null,
+        firstTimeupdateMs: null,
+        waitingCount: 0,
+        method: null,
+        codec: null,
+        recorded: false
+      }
 
       isResettingRef.current = true
       setIsLoading(true)
@@ -316,6 +351,30 @@ export default function useSolarPlayer(t = null) {
           throw new Error('No se obtuvo URL reproducible')
         }
         resolvedRes = res
+        if (activePerfRef.current?.token === token) {
+          activePerfRef.current.resolveMs = Math.round(
+            (typeof performance !== 'undefined' ? performance.now() : Date.now()) - activePerfRef.current.clickAt
+          )
+          activePerfRef.current.method = res.method
+        }
+
+        // SH-05: sincronizar portada oficial y duración canónica si la pista online se resolvió desde descarga offline
+        if (res.resolved_cover || (Number.isFinite(res.resolved_duration) && res.resolved_duration > 0.5)) {
+          setCurrentTrack((prev) => {
+            if (!prev || prev.id !== track.id) return prev
+            return {
+              ...prev,
+              cover: res.resolved_cover || prev.cover,
+              duration_seconds:
+                Number.isFinite(res.resolved_duration) && res.resolved_duration > 0.5
+                  ? res.resolved_duration
+                  : prev.duration_seconds
+            }
+          })
+          if (Number.isFinite(res.resolved_duration) && res.resolved_duration > 0.5) {
+            setDuration(res.resolved_duration)
+          }
+        }
 
         // Cascada multi-codec automática (0 ms): primario -> codec alternativo (Opus<->AAC) -> WAV compatibilidad ffmpeg
         const candidates = [
@@ -440,11 +499,24 @@ export default function useSolarPlayer(t = null) {
           }
         }
 
-        setStreamMeta({
+        setStreamMeta((prev) => ({
           ...res,
           codec: chosenCand?.codec || res.codec,
-          mime_type: chosenCand?.mime || res.mime_type
-        })
+          mime_type: chosenCand?.mime || res.mime_type,
+          request_id: reqId,
+          start_ms:
+            activePerfRef.current?.token === token && activePerfRef.current.playingMs != null
+              ? activePerfRef.current.playingMs
+              : prev?.request_id === reqId
+              ? prev.start_ms
+              : null
+        }))
+        if (activePerfRef.current?.token === token) {
+          activePerfRef.current.codec = chosenCand?.codec || res.codec
+        }
+        if (inFlightPlayRef.current.key === dedupKey) {
+          inFlightPlayRef.current = { key: null, at: 0 }
+        }
 
         isHandlingPlayRef.current = false
         setIsLoading(autoPlay && audio.readyState < 3)
@@ -456,6 +528,9 @@ export default function useSolarPlayer(t = null) {
         })?.catch(() => {})
         prefetchUpcoming(activeList, activeIdx)
       } catch (err) {
+        if (inFlightPlayRef.current.key === dedupKey) {
+          inFlightPlayRef.current = { key: null, at: 0 }
+        }
         isResettingRef.current = false
         isHandlingPlayRef.current = false
         if (requestTokenRef.current !== token) return
@@ -624,16 +699,47 @@ export default function useSolarPlayer(t = null) {
     }
 
     const onTime = () => {
-      const t = audio.currentTime
-      setCurrentTime(t)
-      if (t > 0 && t !== lastProgressRef.current.time) {
-        lastProgressRef.current = { time: t, at: Date.now() }
+      const curT = audio.currentTime
+      setCurrentTime(curT)
+      if (curT > 0 && curT !== lastProgressRef.current.time) {
+        lastProgressRef.current = { time: curT, at: Date.now() }
         clearStallTimer()
         setIsLoading(false)
         if (!audio.paused) setIsPlaying(true)
+        const perf = activePerfRef.current
+        if (perf && perf.token === requestTokenRef.current && perf.firstTimeupdateMs == null && !audio.paused) {
+          const nowP = typeof performance !== 'undefined' ? performance.now() : Date.now()
+          perf.firstTimeupdateMs = Math.round(nowP - perf.clickAt)
+          if (perf.playingMs == null) {
+            perf.playingMs = perf.firstTimeupdateMs
+            setStreamMeta((prev) => (prev ? { ...prev, start_ms: perf.playingMs } : prev))
+          }
+          if (!perf.recorded && typeof window !== 'undefined') {
+            perf.recorded = true
+            const list = (window.__solarPerfSamples = window.__solarPerfSamples || [])
+            list.push({
+              reqId: perf.reqId,
+              trackId: perf.trackId,
+              title: perf.title,
+              method: perf.method,
+              codec: perf.codec,
+              resolveMs: perf.resolveMs,
+              loadedMetadataMs: perf.loadedMetadataMs,
+              playingMs: perf.playingMs,
+              firstTimeupdateMs: perf.firstTimeupdateMs,
+              waitingCount: perf.waitingCount
+            })
+            if (list.length > 200) list.shift()
+          }
+        }
       }
     }
     const onMeta = () => {
+      const perf = activePerfRef.current
+      if (perf && perf.token === requestTokenRef.current && perf.loadedMetadataMs == null) {
+        const nowP = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        perf.loadedMetadataMs = Math.round(nowP - perf.clickAt)
+      }
       const d = audio.duration
       if (!Number.isFinite(d) || d <= 0) return
       // En modo wav-compat (pipe:1), la cabecera RIFF sin longitud puede reportar ~24347s; conservar duración real de pista
@@ -648,12 +754,22 @@ export default function useSolarPlayer(t = null) {
       clearStallTimer()
       setIsLoading(false)
       setIsPlaying(true)
+      const perf = activePerfRef.current
+      if (perf && perf.token === requestTokenRef.current && perf.playingMs == null) {
+        const nowP = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        perf.playingMs = Math.round(nowP - perf.clickAt)
+        setStreamMeta((prev) => (prev ? { ...prev, start_ms: perf.playingMs } : prev))
+      }
     }
     const onCanPlay = () => {
       clearStallTimer()
       setIsLoading(false)
     }
     const onWaiting = () => {
+      const perf = activePerfRef.current
+      if (perf && perf.token === requestTokenRef.current) {
+        perf.waitingCount += 1
+      }
       if (!audio.paused && currentTrackRef.current?.is_online) {
         setIsLoading(true)
         armWatchdog()

@@ -572,12 +572,18 @@ impl Database {
     }
 
     pub fn search_local_tracks(&self, query: &str) -> Result<Vec<Track>, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(vec![]);
+        }
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let like = format!("%{}%", query.trim());
+        let escaped = escape_sqlite_like(trimmed);
+        let like = format!("%{escaped}%");
         let mut stmt = conn
             .prepare(
                 "SELECT id, title, artist, album, duration_seconds, cover, file_path, folder_id, format, play_count, added_at
-                 FROM tracks WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1
+                 FROM tracks
+                 WHERE title LIKE ?1 ESCAPE '\\' OR artist LIKE ?1 ESCAPE '\\' OR album LIKE ?1 ESCAPE '\\'
                  ORDER BY play_count DESC, title COLLATE NOCASE ASC LIMIT 60",
             )
             .map_err(|e| e.to_string())?;
@@ -889,69 +895,148 @@ impl Database {
     }
 
     pub fn list_downloads(&self) -> Result<Vec<Track>, String> {
-        let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, title, artist, album, duration_seconds, cover, file_path, youtube_id, format, downloaded_at
-                 FROM downloads ORDER BY downloaded_at DESC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(Track {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    artist: r.get(2)?,
-                    album: r.get(3)?,
-                    duration_seconds: r.get(4)?,
-                    cover: self.fix_cover(r.get(5)?),
-                    file_path: r.get(6)?,
-                    folder_id: None,
-                    is_online: false,
-                    is_spotify: false,
-                    is_download: true,
-                    video_id: r.get(7)?,
-                    source: Some("Offline".into()),
-                    format: r.get(8)?,
-                    play_count: 0,
-                    added_at: r.get(9)?,
+        let mut list: Vec<Track> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, artist, album, duration_seconds, cover, file_path, youtube_id, format, downloaded_at
+                     FROM downloads ORDER BY downloaded_at DESC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(Track {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        artist: r.get(2)?,
+                        album: r.get(3)?,
+                        duration_seconds: r.get(4)?,
+                        cover: self.fix_cover(r.get(5)?),
+                        file_path: r.get(6)?,
+                        folder_id: None,
+                        is_online: false,
+                        is_spotify: false,
+                        is_download: true,
+                        video_id: r.get(7)?,
+                        source: Some("Offline".into()),
+                        format: r.get(8)?,
+                        play_count: 0,
+                        added_at: r.get(9)?,
+                    })
                 })
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(rows
-            .flatten()
-            .filter(|t| t.file_path.as_deref().map(|p| Path::new(p).exists()).unwrap_or(false))
-            .collect())
+                .map_err(|e| e.to_string())?;
+            rows.flatten()
+                .filter(|t| t.file_path.as_deref().map(|p| Path::new(p).exists()).unwrap_or(false))
+                .collect()
+        };
+
+        // SH-05: si alguna descarga previa quedó con duración 0 (--:--), leer la duración real del archivo y persistirla una vez.
+        let mut repaired: Vec<(String, f64)> = Vec::new();
+        for t in &mut list {
+            if t.duration_seconds <= 0.5 {
+                if let Some(ref fp) = t.file_path {
+                    if let Ok(tagged) = lofty::probe::Probe::open(fp).and_then(|p| p.read()) {
+                        use lofty::prelude::AudioFile;
+                        let secs = tagged.properties().duration().as_secs_f64();
+                        if secs > 0.5 {
+                            t.duration_seconds = secs;
+                            repaired.push((t.id.clone(), secs));
+                        }
+                    }
+                }
+            }
+        }
+        if !repaired.is_empty() {
+            if let Ok(conn) = self.conn.lock() {
+                for (id, secs) in repaired {
+                    let _ = conn.execute(
+                        "UPDATE downloads SET duration_seconds=?1 WHERE id=?2",
+                        params![secs, id],
+                    );
+                }
+            }
+        }
+        Ok(list)
     }
 
-    pub fn find_local_download(&self, artist: &str, title: &str, video_id: Option<&str>) -> Option<(String, String, Option<String>)> {
+    pub fn find_local_download_meta(
+        &self,
+        artist: &str,
+        title: &str,
+        video_id: Option<&str>,
+    ) -> Option<(String, String, Option<String>, Option<String>, f64)> {
         let conn = self.conn.lock().ok()?;
         let norm_key = normalize_key(artist, title);
+        let canon_key = canonical_track_key(artist, title);
         if let Some(vid) = video_id {
             if !vid.is_empty() {
-                if let Ok((fp, fmt, ytid)) = conn.query_row(
-                    "SELECT file_path, format, youtube_id FROM downloads WHERE youtube_id=?1 LIMIT 1",
+                if let Ok((fp, fmt, ytid, cov, dur)) = conn.query_row(
+                    "SELECT file_path, format, youtube_id, cover, duration_seconds FROM downloads WHERE youtube_id=?1 LIMIT 1",
                     params![vid],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, f64>(4).unwrap_or(0.0),
+                        ))
+                    },
                 ) {
                     if Path::new(&fp).exists() {
-                        return Some((fp, fmt, ytid));
+                        return Some((fp, fmt, ytid, self.fix_cover(cov), dur));
                     }
                 }
             }
         }
         if !norm_key.is_empty() {
-            if let Ok((fp, fmt, ytid)) = conn.query_row(
-                "SELECT file_path, format, youtube_id FROM downloads WHERE norm_key=?1 LIMIT 1",
+            if let Ok((fp, fmt, ytid, cov, dur)) = conn.query_row(
+                "SELECT file_path, format, youtube_id, cover, duration_seconds FROM downloads WHERE norm_key=?1 LIMIT 1",
                 params![norm_key],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, f64>(4).unwrap_or(0.0),
+                    ))
+                },
             ) {
                 if Path::new(&fp).exists() {
-                    return Some((fp, fmt, ytid));
+                    return Some((fp, fmt, ytid, self.fix_cover(cov), dur));
+                }
+            }
+        }
+        if !canon_key.is_empty() {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT title, artist, file_path, format, youtube_id, cover, duration_seconds FROM downloads",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, f64>(6).unwrap_or(0.0),
+                    ))
+                }) {
+                    for (t_title, t_artist, fp, fmt, ytid, cov, dur) in rows.flatten() {
+                        if canonical_track_key(&t_artist, &t_title) == canon_key && Path::new(&fp).exists() {
+                            return Some((fp, fmt, ytid, self.fix_cover(cov), dur));
+                        }
+                    }
                 }
             }
         }
         None
+    }
+
+    pub fn find_local_download(&self, artist: &str, title: &str, video_id: Option<&str>) -> Option<(String, String, Option<String>)> {
+        self.find_local_download_meta(artist, title, video_id)
+            .map(|(fp, fmt, ytid, _, _)| (fp, fmt, ytid))
     }
 
     /// Limpia una sola vez el caché de resoluciones antiguas (v1) que pudieron guardar covers, sped-up o vídeos erróneos.
@@ -1422,5 +1507,83 @@ fn parse_aura_duration(raw: &str) -> f64 {
         [m, sec] => m * 60.0 + sec,
         [h, m, sec] => h * 3600.0 + m * 60.0 + sec,
         _ => 0.0,
+    }
+}
+
+/// Escapa caracteres comodín de SQLite LIKE (`\`, `%`, `_`) para búsquedas literales exactas (SH-09).
+pub fn escape_sqlite_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 4);
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_local(id: &str, title: &str, artist: &str, album: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            duration_seconds: 180.0,
+            cover: None,
+            file_path: Some(format!("/music/{id}.mp3")),
+            folder_id: Some(1),
+            is_online: false,
+            is_spotify: false,
+            is_download: false,
+            video_id: None,
+            source: Some("Local".into()),
+            format: Some("MP3".into()),
+            play_count: 0,
+            added_at: None,
+        }
+    }
+
+    #[test]
+    fn test_literal_like_search_escapes_percent_underscore_and_backslash() {
+        let db = Database::open_in_memory().unwrap();
+        db.upsert_tracks_batch(&[
+            mk_local("t1", "Everybody's Falling In Love", "Yr Friends", "Demo"),
+            mk_local("t2", "100% Pure Love", "Crystal Waters", "Storyteller"),
+            mk_local("t3", "track_01_demo", "a_b", "Sessions"),
+            mk_local("t4", r"Back\Slash", "Pathfinder", "Dirs"),
+            mk_local("t5", "夜明け (Yoake)", "Mei Semones", "Animaru"),
+        ])
+        .unwrap();
+
+        // '%' debe coincidir SOLO con títulos que contienen literalmente '%'
+        let pct = db.search_local_tracks("%").unwrap();
+        assert_eq!(pct.len(), 1);
+        assert_eq!(pct[0].id, "t2");
+
+        // '_' debe coincidir SOLO con títulos/artistas que contienen literalmente '_'
+        let und = db.search_local_tracks("_").unwrap();
+        assert_eq!(und.len(), 1);
+        assert_eq!(und[0].id, "t3");
+
+        // '100%' y 'a_b' y '\' literales
+        assert_eq!(db.search_local_tracks("100%").unwrap().len(), 1);
+        assert_eq!(db.search_local_tracks("a_b").unwrap().len(), 1);
+        assert_eq!(db.search_local_tracks(r"\").unwrap().len(), 1);
+
+        // Búsqueda Unicode legítima intacta
+        let jp = db.search_local_tracks("夜明け").unwrap();
+        assert_eq!(jp.len(), 1);
+        assert_eq!(jp[0].id, "t5");
+
+        // Consulta vacía / inexistente devuelve 0
+        assert!(db.search_local_tracks("   ").unwrap().is_empty());
+        assert!(db.search_local_tracks("zzqnoexiste_9f8k4_!!").unwrap().is_empty());
     }
 }

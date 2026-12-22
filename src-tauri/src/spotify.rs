@@ -107,9 +107,7 @@ pub async fn fetch_discover_weekly(
         }
     }
 
-    // Obtener la carátula OFICIAL de cada canción vía Spotify oEmbed (100% de acierto, incluyendo indie/Vocaloid)
-    // con reintento automático y respaldo a Deezer si oEmbed fallara para alguna pista.
-    let sem = Arc::new(Semaphore::new(6));
+    let sem = Arc::new(Semaphore::new(8));
     let mut tasks = Vec::with_capacity(tracks.len());
     for (idx, tr) in tracks.iter().enumerate() {
         let cli = client.clone();
@@ -118,50 +116,27 @@ pub async fn fetch_discover_weekly(
         let fallback_q = format!("{} {}", tr.title, tr.artist);
         tasks.push(tokio::spawn(async move {
             let _permit = sem_c.acquire().await.ok();
-            // 1) Spotify oEmbed oficial (rápido y exacto para cada track ID, con 1 reintento si hay rate-limit)
             if !sp_id.is_empty() {
                 let oembed_url = format!(
                     "https://open.spotify.com/oembed?url=https://open.spotify.com/track/{sp_id}"
                 );
-                for attempt in 0..2 {
-                    if attempt > 0 {
-                        tokio::time::sleep(Duration::from_millis(280)).await;
-                    }
-                    if let Ok(r) = cli
-                        .get(&oembed_url)
-                        .header(
-                            "User-Agent",
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
-                        )
-                        .timeout(Duration::from_secs(5))
-                        .send()
-                        .await
-                    {
-                        if r.status().is_success() {
-                            if let Ok(v) = r.json::<Value>().await {
-                                if let Some(thumb) = v.get("thumbnail_url").and_then(|s| s.as_str()) {
-                                    if thumb.starts_with("http") {
-                                        return (idx, Some(thumb.to_string()));
-                                    }
+                if let Ok(r) = cli.get(&oembed_url).timeout(Duration::from_secs(4)).send().await {
+                    if r.status().is_success() {
+                        if let Ok(v) = r.json::<Value>().await {
+                            if let Some(thumb) = v.get("thumbnail_url").and_then(|s| s.as_str()) {
+                                if thumb.starts_with("http") {
+                                    return (idx, Some(thumb.to_string()));
                                 }
                             }
-                            break;
                         }
                     }
                 }
             }
-            // 2) Respaldo Deezer
             let dz_url = format!(
                 "https://api.deezer.com/search?q={}&limit=1",
                 urlencoding::encode(&fallback_q)
             );
-            let cov = match cli
-                .get(&dz_url)
-                .header("User-Agent", "Mozilla/5.0 SolarHaze")
-                .timeout(Duration::from_secs(4))
-                .send()
-                .await
-            {
+            let cov = match cli.get(&dz_url).timeout(Duration::from_secs(4)).send().await {
                 Ok(r) => match r.json::<Value>().await {
                     Ok(v) => v
                         .pointer("/data/0/album/cover_big")
@@ -192,65 +167,321 @@ pub async fn fetch_discover_weekly(
     })
 }
 
-fn names_match_artist(a: &str, b: &str) -> bool {
-    let norm = |s: &str| -> String {
-        s.to_lowercase()
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .collect()
-    };
-    let na = norm(a);
-    let nb = norm(b);
-    if na.is_empty() || nb.is_empty() {
-        return false;
-    }
-    na == nb || (na.len() >= 4 && nb.contains(&na)) || (nb.len() >= 4 && na.contains(&nb))
+fn norm_artist_key(s: &str) -> String {
+    s.replace('\u{a0}', " ")
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
-/// Perfil de artista multi-fuente (YouTube Music Songs + YTM Artists + Deezer verificado + Biblioteca Local + Wikipedia)
+/// Coincidencia estricta de identidad de artista (SH-01):
+/// exige igualdad normalizada exacta (sin coincidencias parciales arbitrarias por subcadena).
+pub(crate) fn artist_exact_match(a: &str, b: &str) -> bool {
+    let na = norm_artist_key(a);
+    let nb = norm_artist_key(b);
+    !na.is_empty() && na == nb
+}
+
+/// Comprueba si una pista pertenece realmente al artista objetivo (por crédito real de artista, NUNCA por coincidencia en el título).
+/// Soporta artistas cuyo nombre contiene comas/signos (ej. "Um, Jennifer?", "THE DO DO DO's") y colaboraciones explícitas ("A & B", "A feat. B", "A, B").
+pub(crate) fn track_credited_to_artist(track_artist: &str, target_artist: &str) -> bool {
+    let target_norm = norm_artist_key(target_artist);
+    if target_norm.is_empty() {
+        return false;
+    }
+    // 1. Coincidencia íntegra exacta (preserva "Um, Jennifer?", "Tyler, The Creator", "THE DO DO DO's")
+    if artist_exact_match(track_artist, target_artist) {
+        return true;
+    }
+    // 2. Separar colaboraciones explícitas (sin romper nombres que contienen comas si ya coinciden íntegros arriba)
+    let cleaned = track_artist.replace('\u{a0}', " ");
+    let mut parts: Vec<String> = Vec::new();
+    for seg in cleaned.split([';', '&', '·', '•']) {
+        let mut cur = seg.to_string();
+        for kw in [" feat. ", " feat ", " ft. ", " ft ", " with ", " x "] {
+            cur = cur.replace(kw, "|");
+            cur = cur.replace(&kw.to_uppercase(), "|");
+        }
+        for sub in cur.split('|') {
+            let trimmed = sub.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_string());
+                // Solo dividir por coma si el nombre objetivo NO contiene coma (evita que "Um, Jennifer?" se divida en "Um" y "Jennifer")
+                if !target_artist.contains(',') && trimmed.contains(',') {
+                    for comma_part in trimmed.split(',') {
+                        let cp = comma_part.trim();
+                        if !cp.is_empty() {
+                            parts.push(cp.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    parts.iter().any(|p| artist_exact_match(p, target_artist))
+}
+
+/// Verifica que un resumen de Wikipedia corresponda realmente a un artista/grupo musical y no a un homónimo ajeno (SH-07).
+pub(crate) fn is_verified_music_wikipedia_summary(v: &Value) -> bool {
+    if v.get("type").and_then(|s| s.as_str()) == Some("disambiguation") {
+        return false;
+    }
+    let desc = v
+        .get("description")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let extract = v
+        .get("extract")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if extract.trim().len() < 45 {
+        return false;
+    }
+    let combined = format!("{desc} {extract}");
+    let music_signals = [
+        "band",
+        "banda",
+        "musician",
+        "músico",
+        "musico",
+        "singer",
+        "cantante",
+        "songwriter",
+        "cantautor",
+        "composer",
+        "compositor",
+        "rapper",
+        "rapero",
+        "record producer",
+        "productor musical",
+        "music",
+        "música",
+        "musica",
+        "album",
+        "álbum",
+        "discography",
+        "discografía",
+        "duo",
+        "dúo",
+        "trio",
+        "trío",
+        "quartet",
+        "rock",
+        "pop",
+        "indie",
+        "jazz",
+        "punk",
+        "hip hop",
+        "electronic",
+        "guitarist",
+        "guitarrista",
+        "vocalist",
+        "vocalista",
+        "dj",
+        "group",
+        "grupo musical",
+        "agrupación",
+    ];
+    music_signals.iter().any(|kw| combined.contains(kw))
+}
+
+async fn fetch_verified_wikipedia_bio(
+    client: &Client,
+    artist_name: &str,
+    prefer_es: bool,
+) -> Option<(String, String, Option<String>)> {
+    let title_cased: String = artist_name
+        .split_whitespace()
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut base_candidates = vec![artist_name.to_string()];
+    if title_cased != artist_name {
+        base_candidates.push(title_cased.clone());
+    }
+    let ua = format!("SolarHaze/{}", env!("CARGO_PKG_VERSION"));
+    let langs = if prefer_es { ["es", "en"] } else { ["en", "es"] };
+    let mut best_short_es: Option<(String, String, Option<String>)> = None;
+
+    for lang in langs {
+        let mut cands = base_candidates.clone();
+        if lang == "en" {
+            cands.push(format!("{artist_name} (band)"));
+            cands.push(format!("{artist_name} (musician)"));
+        } else {
+            cands.push(format!("{artist_name} (banda)"));
+            cands.push(format!("{artist_name} (músico)"));
+        }
+        for cand in &cands {
+            let url = format!(
+                "https://{lang}.wikipedia.org/api/rest_v1/page/summary/{}",
+                urlencoding::encode(cand)
+            );
+            let Ok(r) = client
+                .get(&url)
+                .header("User-Agent", &ua)
+                .timeout(Duration::from_secs(4))
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !r.status().is_success() {
+                continue;
+            }
+            let Ok(v) = r.json::<Value>().await else {
+                continue;
+            };
+            if !is_verified_music_wikipedia_summary(&v) {
+                continue;
+            }
+            let Some(ext) = v.get("extract").and_then(|s| s.as_str()) else {
+                continue;
+            };
+            let page_url = v
+                .pointer("/content_urls/desktop/page")
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_string());
+            let source_label = format!("Wikipedia ({})", lang.to_uppercase());
+            // SH-07: si Wikipedia ES solo tiene 1 frase muy breve (<140 chars), revisar EN para ver si hay una biografía verificada más completa
+            if lang == "es" && ext.trim().len() < 140 {
+                if best_short_es.is_none() {
+                    best_short_es = Some((ext.trim().to_string(), source_label, page_url));
+                }
+                break;
+            }
+            return Some((ext.trim().to_string(), source_label, page_url));
+        }
+    }
+    best_short_es
+}
+
+/// Perfil de artista con identidad autoritativa por `browse_id` (SH-01) y biografía verificable (SH-07).
+/// NUNCA divide nombres con coma (ej. "Um, Jennifer?") ni acepta coincidencias de título como prueba de artista.
 pub async fn fetch_artist_profile(
     yt: &YouTubeEngine,
     db: &Database,
     artist_name: &str,
+    browse_id: Option<&str>,
 ) -> Result<ArtistProfile, String> {
     let raw_clean = artist_name.replace('\u{a0}', " ").trim().to_string();
-    if raw_clean.is_empty() {
-        return Err("Nombre de artista vacío".into());
+    let explicit_bid = browse_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    if raw_clean.is_empty() && explicit_bid.is_none() {
+        return Err("Empty artist name and browse_id".into());
     }
-    // Si viene un crédito múltiple como "osokiro, lamefucc", usar el artista principal para búsquedas precisas
-    let clean = raw_clean
-        .split([',', ';'])
+
+    // Preservar el nombre íntegro (solo limpiar créditos " feat. " explícitos si vienen de una canción, JAMÁS dividir comas!)
+    let intact_name = raw_clean
+        .split(" feat.")
         .next()
         .unwrap_or(&raw_clean)
-        .split(" feat.")
+        .split(" ft.")
         .next()
         .unwrap_or(&raw_clean)
         .trim()
         .to_string();
 
-    let client = yt.client.clone();
     let pref_lang = yt.current_language();
     let is_es = pref_lang == "es";
-    let name_for_deezer = clean.clone();
-    let name_for_wiki = clean.clone();
 
-    let (yt_songs_res, yt_artists_res, yt_general_res, deezer_res, wiki_res) = tokio::join!(
-        yt.search_music_raw(&clean, Some("EgWKAQIIAWoMEAMQBBAJEAoQBRAV")),
-        yt.search_music_raw(&clean, Some("EgWKAQIgAWoMEAMQBBAJEAoQBRAV")),
-        yt.search_music_raw(&clean, None),
+    // 1) Si recibimos `browse_id` desde una tarjeta de artista (o lo resolvemos de forma exacta), consultar /youtubei/v1/browse primero!
+    let mut resolved_bid = explicit_bid.clone();
+    let mut browse_data = if let Some(ref bid) = resolved_bid {
+        yt.fetch_ytm_artist_browse(bid).await.ok()
+    } else {
+        None
+    };
+
+    // Si no teníamos browse_id, buscar artista oficial exacto con el nombre íntegro (ej. "Um, Jennifer?")
+    let mut matched_yt_artist = None;
+    let mut query_name = browse_data
+        .as_ref()
+        .and_then(|b| b.name.clone())
+        .unwrap_or_else(|| intact_name.clone());
+
+    if browse_data.is_none() && !query_name.is_empty() {
+        if let Ok((_, yt_artists, _)) = yt
+            .search_music_raw(&query_name, Some("EgWKAQIgAWoMEAMQBBAJEAoQBRAV"))
+            .await
+        {
+            if let Some(exact) = yt_artists.into_iter().find(|a| artist_exact_match(&a.name, &query_name)) {
+                if let Some(ref bid) = exact.browse_id {
+                    if !bid.is_empty() {
+                        resolved_bid = Some(bid.clone());
+                        browse_data = yt.fetch_ytm_artist_browse(bid).await.ok();
+                    }
+                }
+                matched_yt_artist = Some(exact);
+            }
+        }
+        // Solo si el nombre íntegro NO coincidió con ningún artista oficial Y parece un crédito múltiple de pista ("a, b" sin '?'),
+        // probar el primer artista acreditado (>=3 chars).
+        if browse_data.is_none()
+            && matched_yt_artist.is_none()
+            && query_name.contains(',')
+            && !query_name.contains('?')
+            && !query_name.contains('!')
+        {
+            let first_credit = query_name.split(',').next().unwrap_or("").trim().to_string();
+            if first_credit.chars().count() >= 3 {
+                if let Ok((_, yt_artists, _)) = yt
+                    .search_music_raw(&first_credit, Some("EgWKAQIgAWoMEAMQBBAJEAoQBRAV"))
+                    .await
+                {
+                    if let Some(exact) = yt_artists.into_iter().find(|a| artist_exact_match(&a.name, &first_credit)) {
+                        query_name = exact.name.clone();
+                        if let Some(ref bid) = exact.browse_id {
+                            if !bid.is_empty() {
+                                resolved_bid = Some(bid.clone());
+                                browse_data = yt.fetch_ytm_artist_browse(bid).await.ok();
+                            }
+                        }
+                        matched_yt_artist = Some(exact);
+                    }
+                }
+            }
+        }
+    }
+
+    let canonical_name = browse_data
+        .as_ref()
+        .and_then(|b| b.name.clone())
+        .or_else(|| matched_yt_artist.as_ref().map(|a| a.name.clone()))
+        .unwrap_or_else(|| query_name.clone());
+
+    let client = yt.client.clone();
+    let name_for_deezer = canonical_name.clone();
+    let name_for_wiki = canonical_name.clone();
+
+    let (yt_songs_res, deezer_res, wiki_res) = tokio::join!(
+        yt.search_music_raw(&canonical_name, Some("EgWKAQIIAWoMEAMQBBAJEAoQBRAV")),
         async move {
             let url = format!(
-                "https://api.deezer.com/search/artist?q={}&limit=3",
+                "https://api.deezer.com/search/artist?q={}&limit=5",
                 urlencoding::encode(&name_for_deezer)
             );
             let r = client.get(&url).timeout(Duration::from_secs(5)).send().await.ok()?;
             let v: Value = r.json().await.ok()?;
             let arr = v.get("data")?.as_array()?;
-            // Verificar que el artista de Deezer coincida realmente con el nombre pedido
+            // Coincidencia ESTRICTA de identidad en Deezer (nunca subcadena!)
             let item = arr.iter().find(|it| {
                 it.get("name")
                     .and_then(|s| s.as_str())
-                    .map(|n| names_match_artist(n, &name_for_deezer))
+                    .map(|n| artist_exact_match(n, &name_for_deezer))
                     .unwrap_or(false)
             })?;
             let artist_id = item.get("id").and_then(|n| n.as_u64());
@@ -269,7 +500,7 @@ pub async fn fetch_artist_profile(
                 .filter(|&n| n > 0)
                 .map(|n| {
                     if is_es {
-                        format!("{} seguidores", format_thousands(n))
+                        format!("{} fans", format_thousands(n))
                     } else {
                         format!("{} fans", format_thousands(n))
                     }
@@ -292,6 +523,9 @@ pub async fn fetch_artist_profile(
                                     .and_then(|s| s.as_str())
                                     .unwrap_or(&name_for_deezer)
                                     .to_string();
+                                if !track_credited_to_artist(&artist, &name_for_deezer) {
+                                    continue;
+                                }
                                 let album = tr
                                     .pointer("/album/title")
                                     .and_then(|s| s.as_str())
@@ -328,138 +562,80 @@ pub async fn fetch_artist_profile(
             }
             Some((avatar, banner, fans, top_tracks))
         },
-        async move {
-            let title_cased: String = name_for_wiki
-                .split_whitespace()
-                .map(|w| {
-                    let mut chars = w.chars();
-                    match chars.next() {
-                        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
-                        None => String::new(),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            let mut candidates = vec![name_for_wiki.clone()];
-            if title_cased != name_for_wiki {
-                candidates.push(title_cased);
-            }
-            let wiki_langs = if is_es { ["es", "en"] } else { ["en", "es"] };
-            for lang in wiki_langs {
-                for cand in &candidates {
-                    let url = format!(
-                        "https://{lang}.wikipedia.org/api/rest_v1/page/summary/{}",
-                        urlencoding::encode(cand)
-                    );
-                    if let Ok(r) = yt
-                        .client
-                        .get(&url)
-                        .header("User-Agent", format!("SolarHaze/{}", env!("CARGO_PKG_VERSION")))
-                        .timeout(Duration::from_secs(4))
-                        .send()
-                        .await
-                    {
-                        if r.status().is_success() {
-                            if let Ok(v) = r.json::<Value>().await {
-                                let is_disamb = v.get("type").and_then(|s| s.as_str()) == Some("disambiguation");
-                                if !is_disamb {
-                                    if let Some(ext) = v.get("extract").and_then(|s| s.as_str()) {
-                                        if ext.len() > 40 {
-                                            return Some((ext.to_string(), format!("Wikipedia ({})", lang.to_uppercase())));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            None
-        }
+        fetch_verified_wikipedia_bio(&yt.client, &name_for_wiki, is_es)
     );
 
     let (yt_song_list, _, _) = yt_songs_res.unwrap_or_default();
-    let (_, yt_artist_list, _) = yt_artists_res.unwrap_or_default();
-    let (yt_gen_songs, yt_gen_artists, _) = yt_general_res.unwrap_or_default();
-
-    // Encontrar únicamente el artista de YTM cuyo nombre coincida realmente (nunca tomar los suscriptores de otro artista!)
-    let matched_yt_artist = yt_artist_list
-        .iter()
-        .chain(yt_gen_artists.iter())
-        .find(|a| names_match_artist(&a.name, &clean));
-
-    let yt_avatar = matched_yt_artist.and_then(|a| a.thumbnail.clone());
-    let yt_subs = matched_yt_artist.and_then(|a| a.subscribers.clone());
-    let browse_id = matched_yt_artist.and_then(|a| a.browse_id.clone());
-
     let (dz_avatar, dz_banner, dz_fans, dz_top_tracks) =
         deezer_res.unwrap_or((None, None, None, Vec::new()));
-    let (bio, bio_source) = wiki_res
-        .map(|(b, s)| (Some(b), Some(s)))
-        .unwrap_or((None, None));
 
-    let clean_low = clean.to_lowercase();
     let mut title_to_idx: HashMap<String, usize> = HashMap::new();
     let mut merged_songs: Vec<Track> = Vec::new();
 
-    // 1) Canciones filtradas oficiales de YTM donde coincide el artista o aparece acreditado en el título (ej. SugarVision)
-    for t in yt_song_list {
-        let a_low = t.artist.to_lowercase();
-        let t_low = t.title.to_lowercase();
-        if names_match_artist(&t.artist, &clean) || a_low.contains(&clean_low) || t_low.contains(&clean_low) {
+    // 1) Canciones oficiales de la página del canal del artista (`/youtubei/v1/browse`, máxima autoridad!)
+    if let Some(ref bd) = browse_data {
+        for t in &bd.songs {
+            if !track_credited_to_artist(&t.artist, &canonical_name) {
+                continue;
+            }
             let k = t.title.to_lowercase().trim().to_string();
-            if !title_to_idx.contains_key(&k) {
+            if !k.is_empty() && !title_to_idx.contains_key(&k) {
                 title_to_idx.insert(k, merged_songs.len());
-                merged_songs.push(t);
+                merged_songs.push(t.clone());
             }
         }
     }
 
-    // 2) Canciones Top 30 de Deezer (si ya existe en YTM con miniatura de vídeo/vacía, mejorar carátula oficial!)
-    for t in dz_top_tracks {
+    // 2) Canciones oficiales de YTM Songs acreditadas estrictamente al artista (NUNCA coincidencia en título!)
+    for t in yt_song_list {
+        if !track_credited_to_artist(&t.artist, &canonical_name) {
+            continue;
+        }
         let k = t.title.to_lowercase().trim().to_string();
         if let Some(&idx) = title_to_idx.get(&k) {
             if let Some(existing) = merged_songs.get_mut(idx) {
-                if is_youtube_video_thumb(existing.cover.as_deref()) && !is_youtube_video_thumb(t.cover.as_deref()) {
+                if is_youtube_video_thumb(existing.cover.as_deref())
+                    && !is_youtube_video_thumb(t.cover.as_deref())
+                {
                     existing.cover = t.cover;
                 }
-                if (existing.album == "YouTube Music" || existing.album == "YouTube" || existing.album.is_empty())
-                    && !t.album.is_empty()
-                {
-                    existing.album = t.album;
-                }
             }
-        } else {
+        } else if !k.is_empty() {
             title_to_idx.insert(k, merged_songs.len());
             merged_songs.push(t);
         }
     }
 
-    // 3) Canciones de la búsqueda general de YTM (incluye Top Card tracks cuando YTM omite el artista en el subtítulo)
-    if merged_songs.len() < 12 {
-        for mut t in yt_gen_songs {
-            let a_low = t.artist.to_lowercase();
-            let t_low = t.title.to_lowercase();
-            let is_top_sub = t.artist == "YouTube Music" && matched_yt_artist.is_some();
-            if is_top_sub {
-                t.artist = clean.clone();
-            }
-            if is_top_sub || names_match_artist(&t.artist, &clean) || a_low.contains(&clean_low) || t_low.contains(&clean_low) {
-                let k = t.title.to_lowercase().trim().to_string();
-                if !title_to_idx.contains_key(&k) {
-                    title_to_idx.insert(k, merged_songs.len());
-                    merged_songs.push(t);
+    // 3) Canciones Top 30 de Deezer verificadas por identidad exacta
+    for t in dz_top_tracks {
+        let k = t.title.to_lowercase().trim().to_string();
+        if let Some(&idx) = title_to_idx.get(&k) {
+            if let Some(existing) = merged_songs.get_mut(idx) {
+                if is_youtube_video_thumb(existing.cover.as_deref())
+                    && !is_youtube_video_thumb(t.cover.as_deref())
+                {
+                    existing.cover = t.cover;
+                }
+                if (existing.album == "YouTube Music"
+                    || existing.album == "YouTube"
+                    || existing.album.is_empty())
+                    && !t.album.is_empty()
+                {
+                    existing.album = t.album;
                 }
             }
+        } else if !k.is_empty() {
+            title_to_idx.insert(k, merged_songs.len());
+            merged_songs.push(t);
         }
     }
 
-    // 4) Canciones locales del usuario para este artista
-    if let Ok(local_matches) = db.search_local_tracks(&clean) {
+    // 4) Canciones locales del usuario acreditadas estrictamente a este artista
+    if let Ok(local_matches) = db.search_local_tracks(&canonical_name) {
         for t in local_matches {
-            if names_match_artist(&t.artist, &clean) {
+            if track_credited_to_artist(&t.artist, &canonical_name) {
                 let k = t.title.to_lowercase().trim().to_string();
-                if !title_to_idx.contains_key(&k) {
+                if !k.is_empty() && !title_to_idx.contains_key(&k) {
                     title_to_idx.insert(k, merged_songs.len());
                     merged_songs.push(t);
                 }
@@ -468,19 +644,56 @@ pub async fn fetch_artist_profile(
     }
 
     merged_songs.truncate(30);
-    // Enriquecer cualquier pista restante con miniatura de YouTube (ytimg.com / 16:9) hacia carátula cuadrada oficial
     let enrich_len = merged_songs.len();
     yt.enrich_official_album_covers(&mut merged_songs, enrich_len).await;
 
+    let yt_avatar = browse_data
+        .as_ref()
+        .and_then(|b| b.avatar.clone())
+        .or_else(|| matched_yt_artist.as_ref().and_then(|a| a.thumbnail.clone()));
+    let yt_banner = browse_data.as_ref().and_then(|b| b.banner.clone());
+    let yt_subs = browse_data
+        .as_ref()
+        .and_then(|b| b.subscribers.clone())
+        .or_else(|| matched_yt_artist.as_ref().and_then(|a| a.subscribers.clone()));
+
+    let (listeners, listeners_source) = if let Some(s) = yt_subs {
+        (Some(s), Some("YouTube Music".into()))
+    } else if let Some(f) = dz_fans {
+        (Some(f), Some("Deezer".into()))
+    } else {
+        (None, None)
+    };
+
+    // Biografía estrictamente verificada: Wikipedia verificada > descripción oficial del canal YTM > None (nunca inventar)
+    let (bio, bio_source, bio_url) = if let Some((b, src, url)) = wiki_res {
+        (Some(b), Some(src), url)
+    } else if let Some(desc) = browse_data.as_ref().and_then(|b| b.description.clone()) {
+        let ytm_url = resolved_bid
+            .as_ref()
+            .map(|id| format!("https://music.youtube.com/channel/{id}"));
+        (Some(desc), Some("YouTube Music".into()), ytm_url)
+    } else {
+        (None, None, None)
+    };
+
+    let not_found = browse_data.is_none()
+        && matched_yt_artist.is_none()
+        && dz_avatar.is_none()
+        && merged_songs.is_empty();
+
     let fallback_cover = merged_songs.first().and_then(|t| t.cover.clone());
     Ok(ArtistProfile {
-        name: matched_yt_artist.map(|a| a.name.clone()).unwrap_or(clean),
-        browse_id,
-        avatar: dz_avatar.or(yt_avatar).or_else(|| fallback_cover.clone()),
-        banner: dz_banner.or(fallback_cover),
+        name: canonical_name,
+        browse_id: resolved_bid,
+        avatar: yt_avatar.or(dz_avatar).or_else(|| fallback_cover.clone()),
+        banner: yt_banner.or(dz_banner).or(fallback_cover),
         bio,
         bio_source,
-        listeners: yt_subs.or(dz_fans),
+        bio_url,
+        listeners,
+        listeners_source,
+        not_found,
         genres: vec![],
         songs: merged_songs,
     })
@@ -517,4 +730,54 @@ fn format_thousands(n: u64) -> String {
         out.push(ch);
     }
     out.chars().rev().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_artist_identity_um_jennifer_and_strict_credits() {
+        // SH-01: "Um, Jennifer?" jamás debe igualar a "Um" ni a "Jennifer"
+        assert!(artist_exact_match("Um, Jennifer?", "Um Jennifer?"));
+        assert!(!artist_exact_match("Um", "Um, Jennifer?"));
+        assert!(!artist_exact_match("Jennifer", "Um, Jennifer?"));
+
+        // "Das Haut Mich Nicht Um" de "Jennifer" NO pertenece a "Um, Jennifer?"
+        assert!(!track_credited_to_artist("Jennifer", "Um, Jennifer?"));
+        assert!(!track_credited_to_artist("LUDMILLA", "Um, Jennifer?"));
+        assert!(track_credited_to_artist("Um, Jennifer?", "Um, Jennifer?"));
+        assert!(track_credited_to_artist("Um, Jennifer? feat. Guest", "Um, Jennifer?"));
+
+        // Colaboración explícita real sí pertenece a cada artista sin coma en su nombre
+        assert!(track_credited_to_artist("osokiro, lamefucc", "osokiro"));
+        assert!(track_credited_to_artist("osokiro, lamefucc", "lamefucc"));
+        assert!(track_credited_to_artist("THE DO DO DO's", "THE DO DO DO's"));
+        assert!(!track_credited_to_artist("Random Cover Channel", "THE DO DO DO's"));
+    }
+
+    #[test]
+    fn test_wikipedia_music_entity_verification() {
+        let valid_band = json!({
+            "type": "standard",
+            "description": "American indie rock musician",
+            "extract": "Mei Semones is an American singer-songwriter and guitarist blending indie rock and bossa nova."
+        });
+        assert!(is_verified_music_wikipedia_summary(&valid_band));
+
+        let wrong_homonym = json!({
+            "type": "standard",
+            "description": "River in northern Germany",
+            "extract": "The Um is a small river flowing through northern Germany and emptying into the sea."
+        });
+        assert!(!is_verified_music_wikipedia_summary(&wrong_homonym));
+
+        let disamb = json!({
+            "type": "disambiguation",
+            "description": "Topics referred to by the same term",
+            "extract": "Miracle may refer to a band, a film, or a town in Colorado."
+        });
+        assert!(!is_verified_music_wikipedia_summary(&disamb));
+    }
 }

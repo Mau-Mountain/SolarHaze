@@ -5,8 +5,9 @@ import { useI18n } from '../i18n'
 
 function fmtDur(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return ''
-  const m = Math.floor(sec / 60)
-  const s = Math.floor(sec % 60)
+  const total = Math.round(sec)
+  const m = Math.floor(total / 60)
+  const s = total % 60
   return `${m}:${s < 10 ? '0' : ''}${s}`
 }
 
@@ -16,6 +17,7 @@ export default function NowPlayingPanel({
   isPlaying,
   isLoading,
   lyrics,
+  isLoadingLyrics = false,
   translatedLyrics,
   translationMode = 'off',
   currentTime,
@@ -126,10 +128,12 @@ export default function NowPlayingPanel({
       ) : (
         <>
           {/* Carátula cuadrada 20px-rounded */}
-          <div
+          <button
+            type="button"
             onClick={onOpenFullscreen}
             title={t('np_open_fullscreen')}
-            className="group relative w-full aspect-square rounded-[20px] overflow-hidden cursor-pointer shrink-0 transition-transform duration-300 hover:scale-[1.015]"
+            aria-label={t('np_open_fullscreen')}
+            className="group relative w-full aspect-square rounded-[20px] overflow-hidden cursor-pointer shrink-0 transition-transform duration-300 hover:scale-[1.015] p-0 bg-transparent text-left"
             style={{
               border: '1.5px solid rgba(255,255,255,0.48)',
               boxShadow: '0 16px 32px rgba(0,0,0,0.42)'
@@ -157,48 +161,60 @@ export default function NowPlayingPanel({
                 {t('np_fullscreen')}
               </span>
             </div>
-          </div>
+          </button>
 
           {/* Título blanco bold + Artista celeste */}
           <div className="min-w-0">
-            <h2 className="text-[17px] font-extrabold text-white leading-snug line-clamp-2">
+            <h2
+              title={track.title}
+              className="text-[17px] font-extrabold text-white leading-snug line-clamp-2"
+            >
               {track.title}
             </h2>
             <button
               type="button"
-              onClick={() => track.artist && onArtistClick?.(track.artist)}
+              onClick={() => track.artist && onArtistClick?.({ name: track.artist })}
+              title={track.artist}
+              aria-label={t('aria_open_artist', { artist: track.artist || '' })}
               className="mt-0.5 text-[12.5px] font-bold text-[#7DD3FC] hover:text-white truncate block max-w-full cursor-pointer bg-transparent border-none text-left transition-colors"
             >
               {track.artist}
             </button>
           </div>
 
-          {/* Tarjeta técnica limpia y compacta */}
-          <div className="p-[10px] rounded-[12px] bg-black/24 border border-white/12 text-[11px] leading-[1.55] font-mono text-white/88">
+          {/* Tarjeta técnica limpia y compacta: distingue Resolución vs Inicio real */}
+          <div className="p-[10px] rounded-[12px] bg-black/34 border border-white/15 text-[11px] leading-[1.55] font-mono text-white/92">
             <div className="truncate">
-              <span className="text-white/55">FMT:</span>{' '}
+              <span className="text-white/65">FMT:</span>{' '}
               {streamMeta?.codec
-                ? `${streamMeta.codec.toUpperCase()} / ${track.is_online ? 'STREAM' : 'LOCAL'}`
+                ? `${streamMeta.codec.toUpperCase()} / ${streamMeta.is_local ? 'OFFLINE' : track.is_online ? 'STREAM' : 'LOCAL'}`
                 : track.format || (track.is_online ? 'STREAM' : 'LOCAL AUDIO')}
             </div>
             <div className="truncate">
-              <span className="text-white/55">SRC:</span> {(streamMeta?.source_label || track.source || 'YOUTUBE MUSIC').toUpperCase()}
+              <span className="text-white/65">SRC:</span> {(streamMeta?.source_label || track.source || 'YOUTUBE MUSIC').toUpperCase()}
             </div>
             {streamMeta?.video_id && (
               <div className="truncate">
-                <span className="text-white/55">ID:</span> {streamMeta.video_id}
+                <span className="text-white/65">ID:</span> {streamMeta.video_id}
               </div>
             )}
             {track.is_online && streamMeta?.resolved_title && (
               <div className="truncate" title={`${streamMeta.resolved_title} — ${streamMeta.resolved_artist || ''}`}>
-                <span className="text-white/55">AUDIO:</span> {streamMeta.resolved_title}
+                <span className="text-white/65">AUDIO:</span> {streamMeta.resolved_title}
               </div>
             )}
             <div className="truncate">
-              <span className="text-white/55">VEL:</span>{' '}
+              <span className="text-white/65">{t('np_res_label')}:</span>{' '}
               <span className="text-emerald-300 font-bold">
-                {isLoading ? t('np_loading') : streamMeta ? `${streamMeta.elapsed_ms} ms` : '0 ms'}
+                {isLoading && !streamMeta ? t('np_loading') : streamMeta ? `${streamMeta.elapsed_ms} ms` : '0 ms'}
               </span>
+              {Number.isFinite(streamMeta?.start_ms) && (
+                <>
+                  <span className="text-white/45"> · </span>
+                  <span className="text-white/65">{t('np_start_label')}:</span>{' '}
+                  <span className="text-sky-300 font-bold">{streamMeta.start_ms} ms</span>
+                </>
+              )}
             </div>
           </div>
 
@@ -316,22 +332,28 @@ export default function NowPlayingPanel({
             </div>
           )}
 
-          {/* Vista previa de letra sincronizada + traducción ES */}
+          {/* Vista previa de letra sincronizada + traducción */}
           <button
             type="button"
             onClick={onOpenLyrics}
-            className="mt-auto p-[10px] rounded-[12px] bg-white/[0.08] hover:bg-white/[0.15] border border-white/18 text-left cursor-pointer transition-colors"
+            aria-label={t('np_lyrics')}
+            className="mt-auto p-[10px] rounded-[12px] bg-black/28 hover:bg-black/38 border border-white/20 text-left cursor-pointer transition-colors"
           >
             <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#7DD3FC] mb-1">
               <span>{translationMode !== 'off' ? t('np_lyrics_lang', { code: (effectiveLyricsLang || 'en').toUpperCase() }) : t('np_lyrics')}</span>
-              <span className="text-white/55 font-normal normal-case">{lyrics?.source?.split(' ')[0] || 'LRCLIB'}</span>
+              <span className="text-white/70 font-normal normal-case">
+                {isLoadingLyrics ? '...' : lyrics?.source?.split(' ')[0] || '—'}
+              </span>
             </div>
-            <p className="text-[11.5px] font-semibold text-white/92 leading-snug line-clamp-2">
-              {activeLine?.text ||
-                lyrics?.plain?.split('\n').find((l) => l.trim()) ||
-                t('np_lyrics_open')}
+            <p className="text-[11.5px] font-semibold text-white/95 leading-snug line-clamp-2">
+              {isLoadingLyrics
+                ? t('np_lyrics_searching')
+                : activeLine?.text ||
+                  lyrics?.plain?.split('\n').find((l) => l.trim()) ||
+                  t('np_lyrics_unavailable')}
             </p>
-            {activeTranslated?.translation &&
+            {!isLoadingLyrics &&
+              activeTranslated?.translation &&
               activeTranslated.translation.toLowerCase() !== (activeLine?.text || '').toLowerCase() && (
                 <p className="text-[11px] font-bold text-[#FDE047] leading-snug line-clamp-2 mt-1">
                   {activeTranslated.translation}

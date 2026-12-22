@@ -72,6 +72,16 @@ struct CachedStream {
     inserted_at: Instant,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct YtmBrowseArtist {
+    pub name: Option<String>,
+    pub avatar: Option<String>,
+    pub banner: Option<String>,
+    pub subscribers: Option<String>,
+    pub description: Option<String>,
+    pub songs: Vec<Track>,
+}
+
 #[derive(Clone)]
 pub struct YouTubeEngine {
     pub client: Client,
@@ -318,9 +328,30 @@ impl YouTubeEngine {
             self.search_music_raw(trimmed, Some(YTM_ARTISTS_PARAM))
         );
 
+        // Si las 3 llamadas principales fallaron todas (ej. sin red o proveedor caído), propagar error real (SH-04/SH-09).
+        if all_res.is_err() && songs_res.is_err() && artists_res.is_err() {
+            let err_msg = all_res
+                .err()
+                .or_else(|| songs_res.err())
+                .or_else(|| artists_res.err())
+                .unwrap_or_else(|| "YouTube Music unavailable".into());
+            return Err(err_msg);
+        }
+
         let (all_tracks, all_artists, all_albums) = all_res.unwrap_or_default();
         let (song_tracks, _, _) = songs_res.unwrap_or_default();
         let (_, official_artists, _) = artists_res.unwrap_or_default();
+
+        // SH-04: filtrar entradas con título visualmente vacío (ej. U+3164 Hangul Filler, U+2800, caracteres invisibles)
+        // y filtrar recomendaciones no relacionadas sin coincidencia mínima con la consulta.
+        let all_tracks: Vec<Track> = all_tracks
+            .into_iter()
+            .filter(|t| !is_visually_blank(&t.title) && track_matches_search_query(t, trimmed))
+            .collect();
+        let song_tracks: Vec<Track> = song_tracks
+            .into_iter()
+            .filter(|t| !is_visually_blank(&t.title) && track_matches_search_query(t, trimmed))
+            .collect();
 
         // 1) Si la Tarjeta Principal (all_tracks[0]) es un Vídeo de YouTube (miniatura 16:9 ytimg.com),
         // buscar primero la Canción Oficial de Estudio equivalente (misma pista con carátula cuadrada de álbum).
@@ -433,21 +464,31 @@ impl YouTubeEngine {
         let total_tracks = tracks.len();
         self.enrich_official_album_covers(&mut tracks, total_tracks).await;
 
-        // Combinar artistas: priorizar Artistas Oficiales + Top Card y ordenar por coincidencia real con la consulta
+        // Combinar artistas: priorizar Artistas Oficiales + Top Card y exigir relevancia real con la consulta (SH-04)
         let q_low = trimmed.to_lowercase();
         let mut artists = Vec::new();
         let mut seen_a = std::collections::HashSet::new();
         for a in official_artists.into_iter().chain(all_artists.into_iter()) {
-            let key = a.name.to_lowercase().trim().to_string();
+            if is_visually_blank(&a.name) || !text_matches_search_query(&a.name, trimmed) {
+                continue;
+            }
+            let key = a
+                .browse_id
+                .as_deref()
+                .filter(|b| !b.is_empty())
+                .map(|b| format!("id:{b}"))
+                .unwrap_or_else(|| a.name.to_lowercase().trim().to_string());
             if !key.is_empty() && seen_a.insert(key) {
                 artists.push(a);
             }
         }
         artists.sort_by_key(|a| {
             let n = a.name.to_lowercase();
-            if n == q_low {
+            let n_norm = norm_match_str(&a.name);
+            let q_norm = norm_match_str(trimmed);
+            if n == q_low || (!q_norm.is_empty() && n_norm == q_norm) {
                 0
-            } else if n.contains(&q_low) || q_low.contains(&n) {
+            } else if n.contains(&q_low) || q_low.contains(&n) || (!q_norm.is_empty() && (n_norm.contains(&q_norm) || q_norm.contains(&n_norm))) {
                 1
             } else {
                 2
@@ -457,6 +498,12 @@ impl YouTubeEngine {
         let mut albums = Vec::new();
         let mut seen_al = std::collections::HashSet::new();
         for al in all_albums {
+            if is_visually_blank(&al.title)
+                || (!text_matches_search_query(&al.title, trimmed)
+                    && !text_matches_search_query(&al.artist, trimmed))
+            {
+                continue;
+            }
             if seen_al.insert(al.id.clone()) {
                 albums.push(al);
             }
@@ -465,6 +512,125 @@ impl YouTubeEngine {
         artists.truncate(10);
         albums.truncate(12);
         Ok((tracks, artists, albums))
+    }
+
+    /// Consulta autoritativa por `browse_id` en YouTube Music Innertube (`/youtubei/v1/browse`) (SH-01).
+    /// Conserva la identidad exacta del artista (p. ej. "Um, Jennifer?") y obtiene sus canciones oficiales sin cruzar artistas.
+    pub async fn fetch_ytm_artist_browse(&self, browse_id: &str) -> Result<YtmBrowseArtist, String> {
+        let bid = browse_id.trim();
+        if bid.is_empty() {
+            return Err("Empty browse_id".into());
+        }
+        let region = self.current_region();
+        let hl = self.current_language();
+        let payload = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": "1.20250305.01.00",
+                    "hl": hl,
+                    "gl": region
+                }
+            },
+            "browseId": bid
+        });
+
+        let res = self
+            .client
+            .post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
+            )
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .json(&payload)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+            .map_err(|e| format!("YTM artist browse error: {e}"))?;
+
+        if !res.status().is_success() {
+            return Err(format!("YTM artist browse HTTP {}", res.status()));
+        }
+        let data: Value = res.json().await.map_err(|e| e.to_string())?;
+        let mut out = YtmBrowseArtist::default();
+
+        let header = data
+            .pointer("/header/musicImmersiveHeaderRenderer")
+            .or_else(|| data.pointer("/header/musicVisualHeaderRenderer"));
+        if let Some(h) = header {
+            let name = h
+                .pointer("/title/runs/0/text")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            out.name = name;
+
+            if let Some(desc_runs) = h.pointer("/description/runs").and_then(|v| v.as_array()) {
+                let d: String = desc_runs
+                    .iter()
+                    .filter_map(|r| r.get("text").and_then(|s| s.as_str()))
+                    .collect();
+                let d_trim = d.trim();
+                if d_trim.len() > 25 {
+                    out.description = Some(d_trim.to_string());
+                }
+            }
+
+            let subs = h
+                .pointer("/subscriptionButton/subscribeButtonRenderer/subscriberCountText/runs/0/text")
+                .or_else(|| h.pointer("/subscriptionButton/subscribeButtonRenderer/longSubscriberCountText/runs/0/text"))
+                .or_else(|| h.pointer("/monthlyListenerCount/runs/0/text"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            out.subscribers = subs;
+
+            let thumbs = h
+                .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+                .or_else(|| h.pointer("/foregroundThumbnail/musicThumbnailRenderer/thumbnail/thumbnails"))
+                .and_then(|v| v.as_array());
+            if let Some(arr) = thumbs {
+                if let Some(best) = arr.last().and_then(|t| t.get("url")).and_then(|u| u.as_str()) {
+                    out.banner = Some(best.to_string());
+                    out.avatar = Some(upscale_ytm_thumb(best));
+                }
+            }
+            if let Some(fg) = h
+                .pointer("/foregroundThumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.last())
+                .and_then(|t| t.get("url"))
+                .and_then(|u| u.as_str())
+            {
+                out.avatar = Some(upscale_ytm_thumb(fg));
+            }
+        }
+
+        let mut songs = Vec::new();
+        let mut dummy_a = Vec::new();
+        let mut dummy_al = Vec::new();
+        if let Some(sections) = data
+            .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+            .and_then(|v| v.as_array())
+        {
+            for sec in sections {
+                if let Some(shelf) = sec.get("musicShelfRenderer") {
+                    collect_ytm_items(shelf, &mut songs, &mut dummy_a, &mut dummy_al, true);
+                }
+            }
+        }
+        if let Some(ref canonical_name) = out.name {
+            for t in &mut songs {
+                if t.artist.trim().is_empty() || t.artist == "YouTube Music" {
+                    t.artist = canonical_name.clone();
+                }
+            }
+        }
+        songs.retain(|t| !is_visually_blank(&t.title));
+        out.songs = songs;
+        Ok(out)
     }
 
     pub(crate) async fn enrich_official_album_covers(&self, tracks: &mut [Track], max_check: usize) {
@@ -668,6 +834,8 @@ impl YouTubeEngine {
             music_url: Some(format!("https://music.youtube.com/watch?v={video_id}")),
             resolved_title: Some(title),
             resolved_artist: Some(artist),
+            resolved_cover: None,
+            resolved_duration: None,
             source_label,
             is_local: false,
             elapsed_ms,
@@ -705,6 +873,8 @@ impl YouTubeEngine {
                     music_url: None,
                     resolved_title: Some(track.title.clone()),
                     resolved_artist: Some(track.artist.clone()),
+                    resolved_cover: track.cover.clone(),
+                    resolved_duration: (track.duration_seconds > 0.5).then_some(track.duration_seconds),
                     source_label: "Biblioteca Local".into(),
                     is_local: true,
                     elapsed_ms: t0.elapsed().as_millis(),
@@ -713,9 +883,20 @@ impl YouTubeEngine {
             }
         }
         if !force_fresh {
-            if let Some((dl_path, fmt, ytid)) =
-                db.find_local_download(&track.artist, &track.title, track.video_id.as_deref())
+            if let Some((dl_path, fmt, ytid, dl_cover, dl_dur)) =
+                db.find_local_download_meta(&track.artist, &track.title, track.video_id.as_deref())
             {
+                let chosen_cover = dl_cover
+                    .filter(|c| !is_youtube_video_thumb(Some(c.as_str())))
+                    .or_else(|| track.cover.clone().filter(|c| !is_youtube_video_thumb(Some(c.as_str()))))
+                    .or_else(|| track.cover.clone());
+                let chosen_dur = if dl_dur > 0.5 {
+                    Some(dl_dur)
+                } else if track.duration_seconds > 0.5 {
+                    Some(track.duration_seconds)
+                } else {
+                    None
+                };
                 return Ok(StreamResolution {
                     audio_url: ProxyState::local_file_url(proxy_port, &dl_path),
                     fallback_audio_url: None,
@@ -730,6 +911,8 @@ impl YouTubeEngine {
                     music_url: ytid.as_ref().map(|v| format!("https://music.youtube.com/watch?v={v}")),
                     resolved_title: Some(track.title.clone()),
                     resolved_artist: Some(track.artist.clone()),
+                    resolved_cover: chosen_cover,
+                    resolved_duration: chosen_dur,
                     source_label: "Descarga Offline (0 ms)".into(),
                     is_local: true,
                     elapsed_ms: t0.elapsed().as_millis(),
@@ -1365,11 +1548,18 @@ impl YouTubeEngine {
         if !url.starts_with("http") || url.contains(".m3u8") {
             return false;
         }
+        let ua = if url.contains("c=VISIONOS") || url.contains("c=IOS") {
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+        } else {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36"
+        };
         match self
             .client
             .get(url)
-            .header("Range", "bytes=0-0")
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36")
+            .header("Range", "bytes=0-1023")
+            .header("User-Agent", ua)
+            .header("Origin", "https://www.youtube.com")
+            .header("Referer", "https://www.youtube.com/")
             .timeout(Duration::from_secs(3))
             .send()
             .await
@@ -2290,6 +2480,119 @@ fn upscale_ytm_thumb(url: &str) -> String {
         .replace("w226-h226", "w544-h544")
 }
 
+/// Detecta cadenas visualmente vacías compuestas solo por espacios o rellenos Unicode invisibles (ej. U+3164, U+2800, ZWSP).
+pub(crate) fn is_visually_blank(s: &str) -> bool {
+    !s.chars().any(|c| {
+        !c.is_whitespace()
+            && !c.is_control()
+            && !matches!(
+                c as u32,
+                0x00AD
+                    | 0x034F
+                    | 0x061C
+                    | 0x115F
+                    | 0x1160
+                    | 0x17B4
+                    | 0x17B5
+                    | 0x180E
+                    | 0x200B..=0x200F
+                    | 0x202A..=0x202E
+                    | 0x2060..=0x206F
+                    | 0x2800
+                    | 0x3164
+                    | 0xFEFF
+                    | 0xFFA0
+            )
+    })
+}
+
+/// Comprueba si un texto candidato guarda relación real con la consulta de búsqueda (SH-04).
+/// Evita que consultas inexistentes (ej. `zzqnoexiste_9f8k4_!!`) muestren recomendaciones ajenas,
+/// conservando búsquedas Unicode, signos legítimos y errores leves de tipeo.
+pub(crate) fn text_matches_search_query(candidate: &str, query: &str) -> bool {
+    let q_trim = query.trim();
+    if q_trim.is_empty() {
+        return false;
+    }
+    if candidate.to_lowercase().contains(&q_trim.to_lowercase()) {
+        return true;
+    }
+    let q_norm = norm_match_str(q_trim);
+    let c_norm = norm_match_str(candidate);
+    if q_norm.is_empty() {
+        // Consulta puramente de símbolos (ej. `%`, `_`, `!!!`): exigir coincidencia literal
+        return candidate.to_lowercase().contains(&q_trim.to_lowercase());
+    }
+    if c_norm.is_empty() {
+        return false;
+    }
+    if c_norm.contains(&q_norm) || (c_norm.chars().count() >= 3 && q_norm.contains(&c_norm)) {
+        return true;
+    }
+    let q_tokens: Vec<&str> = q_norm
+        .split_whitespace()
+        .filter(|w| w.chars().count() >= 2)
+        .collect();
+    let c_words: Vec<&str> = c_norm.split_whitespace().collect();
+    if q_tokens.is_empty() {
+        return c_norm.contains(&q_norm);
+    }
+    let mut hits = 0usize;
+    for qt in &q_tokens {
+        let qt_len = qt.chars().count();
+        let matched = c_words.iter().any(|w| {
+            let w_len = w.chars().count();
+            *w == *qt
+                || (qt_len >= 3 && (w.starts_with(qt) || (w_len >= 3 && qt.starts_with(w))))
+                || (qt_len >= 4 && w.contains(qt))
+                || (qt_len >= 4 && w_len >= 4 && edit_distance_le_one(qt, w))
+        });
+        if matched {
+            hits += 1;
+        }
+    }
+    if q_tokens.len() == 1 {
+        hits >= 1
+    } else {
+        hits >= 1 && (hits * 3 >= q_tokens.len() || hits >= 2)
+    }
+}
+
+fn edit_distance_le_one(a: &str, b: &str) -> bool {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let (la, lb) = (ac.len(), bc.len());
+    if la.abs_diff(lb) > 1 {
+        return false;
+    }
+    let (mut i, mut j, mut diffs) = (0usize, 0usize, 0usize);
+    while i < la && j < lb {
+        if ac[i] == bc[j] {
+            i += 1;
+            j += 1;
+        } else {
+            diffs += 1;
+            if diffs > 1 {
+                return false;
+            }
+            if la > lb {
+                i += 1;
+            } else if lb > la {
+                j += 1;
+            } else {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    diffs + (la - i) + (lb - j) <= 1
+}
+
+pub(crate) fn track_matches_search_query(track: &Track, query: &str) -> bool {
+    let combined = format!("{} {} {}", track.title, track.artist, track.album);
+    text_matches_search_query(&combined, query)
+}
+
 fn score_search_display_rank(track: &Track, query: &str, orig_idx: usize, is_promoted: bool) -> i32 {
     let mut score: i32 = 0;
     if is_promoted {
@@ -2623,5 +2926,30 @@ mod unit_tests {
             s_official > s_kiss,
             "Exact match ({s_official}) must outrank partial Kiss noise ({s_kiss})"
         );
+    }
+
+    #[test]
+    fn test_search_relevance_gate_and_invisible_unicode_filter() {
+        // SH-04: caracteres de relleno invisibles como U+3164 y U+2800 deben detectarse como visualmente vacíos
+        assert!(is_visually_blank("\u{3164}\u{3164}"));
+        assert!(is_visually_blank("  \u{200B}\u{2800} "));
+        assert!(!is_visually_blank("夜明け"));
+        assert!(!is_visually_blank("Um, Jennifer?"));
+
+        let bogus_q = "zzqnoexiste_9f8k4_!!";
+        let lambada = mk_track("x1", "Lambada", "Kaoma", "YouTube Music", None);
+        let acdc = mk_track("x2", "Rock N Roll Train", "AC/DC", "YouTube Music", None);
+        let tupac = mk_track("x3", "California Love", "2Pac", "YouTube Music", None);
+        assert!(!track_matches_search_query(&lambada, bogus_q));
+        assert!(!track_matches_search_query(&acdc, bogus_q));
+        assert!(!track_matches_search_query(&tupac, bogus_q));
+
+        // Búsquedas legítimas (con typo, signos, japonés) deben pasar
+        let dodo = mk_track("gGZ_zZsije8", "Hold me baby,kiss!kiss!kiss!", "THE DO DO DO's", "YouTube Music", None);
+        assert!(track_matches_search_query(&dodo, "Hold me baby kiss kis kiss do do dos"));
+        assert!(text_matches_search_query("Um, Jennifer?", "Um Jennifer?"));
+        let yoake = mk_track("y1", "夜明け (Yoake)", "Mei Semones", "YouTube Music", None);
+        assert!(track_matches_search_query(&yoake, "夜明け"));
+        assert!(track_matches_search_query(&yoake, "Yoake"));
     }
 }

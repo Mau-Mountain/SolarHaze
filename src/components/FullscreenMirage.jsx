@@ -16,8 +16,9 @@ import { useI18n } from '../i18n'
 
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00'
-  const m = Math.floor(sec / 60)
-  const s = Math.floor(sec % 60)
+  const total = Math.round(sec)
+  const m = Math.floor(total / 60)
+  const s = total % 60
   return `${m}:${s < 10 ? '0' : ''}${s}`
 }
 
@@ -114,7 +115,13 @@ export default function FullscreenMirage({
             <p className="text-[11px] text-white/68">
               {lyrics?.source ? t('fs_source', { source: lyrics.source }) : 'LRCLIB'}
               {translationMode !== 'off' ? ` · ${t('fs_realtime_tr', { lang: targetLangName })}` : ''}
-              {streamMeta ? ` · ${streamMeta.elapsed_ms} ms` : ''}
+              {streamMeta
+                ? ` · ${t('np_resolve_short')} ${streamMeta.elapsed_ms} ms${
+                    typeof streamMeta.start_ms === 'number'
+                      ? ` · ${t('np_start_short')} ${streamMeta.start_ms} ms`
+                      : ''
+                  }`
+                : ''}
             </p>
           </div>
         </div>
@@ -174,8 +181,8 @@ export default function FullscreenMirage({
           </div>
 
           <div className="w-full px-3">
-            <h1 className="text-[25px] font-black text-white leading-tight truncate">{track.title}</h1>
-            <p className="text-[15px] font-bold text-[#7DD3FC] mt-1 truncate">{track.artist}</p>
+            <h1 title={track.title} className="text-[25px] font-black text-white leading-tight truncate">{track.title}</h1>
+            <p title={track.artist} className="text-[15px] font-bold text-[#7DD3FC] mt-1 truncate">{track.artist}</p>
           </div>
 
           <div className="w-full px-3">
@@ -204,14 +211,29 @@ export default function FullscreenMirage({
             <button
               type="button"
               onClick={() => onToggleFavorite?.(track)}
+              aria-label={isFavorite ? t('mp_remove_fav') : t('mp_add_fav')}
+              aria-pressed={isFavorite}
+              title={isFavorite ? t('mp_remove_fav') : t('mp_add_fav')}
               className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/25 flex items-center justify-center cursor-pointer"
             >
               <HeartIcon active={isFavorite} size={18} />
             </button>
-            <button type="button" onClick={onPrevious} className="sh-pill-btn w-10 h-10">
+            <button
+              type="button"
+              onClick={onPrevious}
+              aria-label={t('aria_previous_track')}
+              title={t('aria_previous_track')}
+              className="sh-pill-btn w-10 h-10"
+            >
               <PrevIcon size={18} />
             </button>
-            <button type="button" onClick={onTogglePlay} className="sh-play-orb w-[52px] h-[52px]">
+            <button
+              type="button"
+              onClick={onTogglePlay}
+              aria-label={isPlaying ? t('aria_pause') : t('aria_play')}
+              title={isPlaying ? t('aria_pause') : t('aria_play')}
+              className="sh-play-orb w-[52px] h-[52px]"
+            >
               {isLoading ? (
                 <span className="w-4 h-4 rounded-full border-2 border-white/40 border-t-white animate-spin" />
               ) : isPlaying ? (
@@ -220,7 +242,13 @@ export default function FullscreenMirage({
                 <PlayIcon size={22} />
               )}
             </button>
-            <button type="button" onClick={onNext} className="sh-pill-btn w-10 h-10">
+            <button
+              type="button"
+              onClick={onNext}
+              aria-label={t('aria_next_track')}
+              title={t('aria_next_track')}
+              className="sh-pill-btn w-10 h-10"
+            >
               <NextIcon size={18} />
             </button>
             {track.is_online && (
@@ -228,6 +256,8 @@ export default function FullscreenMirage({
                 type="button"
                 disabled={isDownloading}
                 onClick={() => onDownload?.(track)}
+                aria-label={isDownloaded ? t('mp_downloaded') : t('mp_download_offline')}
+                title={isDownloaded ? t('mp_downloaded') : t('mp_download_offline')}
                 className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white border border-white/25 flex items-center justify-center cursor-pointer"
               >
                 <DownloadIcon downloaded={isDownloaded} spinning={isDownloading} size={18} />

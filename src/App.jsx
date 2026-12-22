@@ -116,6 +116,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
   const [artistProfile, setArtistProfile] = useState(null)
   const [isLoadingArtist, setIsLoadingArtist] = useState(false)
   const [prevViewBeforeArtist, setPrevViewBeforeArtist] = useState('home')
+  const artistTokenRef = useRef(0)
 
   // Fondo dinámico adaptativo según la portada de la canción activa
   const [palette, setPalette] = useState(DEFAULT_PALETTE)
@@ -468,22 +469,25 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
     }
   }, [player.currentTrack, player.streamMeta, refreshMetrics])
 
-  // Cargar letras sincronizadas
+  // Cargar letras sincronizadas con propietario estricto por pista (SH-02: nunca arrastrar letras de la canción anterior)
   useEffect(() => {
     const tr = player.currentTrack
-    if (!tr || !isTauriEnv()) {
-      setLyrics(null)
-      setTranslatedLyrics(null)
-      return
-    }
-    let alive = true
-    setIsLoadingLyrics(true)
+    setLyrics(null)
     setTranslatedLyrics(null)
     translatedKeyRef.current = ''
+    if (!tr || !isTauriEnv()) {
+      setIsLoadingLyrics(false)
+      return
+    }
+    const ownerTrackId = tr.id
+    let alive = true
+    setIsLoadingLyrics(true)
     solarApi
       .getLyrics(tr.title, tr.artist, tr.duration_seconds || 0)
       .then((res) => {
-        if (alive) setLyrics(res)
+        if (alive && res) {
+          setLyrics({ ...res, ownerTrackId })
+        }
       })
       .catch(() => {
         if (alive) setLyrics(null)
@@ -496,13 +500,21 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
     }
   }, [player.currentTrack?.id])
 
-  // Traducir automáticamente al idioma elegido (+ Romaji si aplica) cuando la traducción está activa (sin bucles)
+  // Traducir automáticamente al idioma elegido (+ Romaji solo en líneas japonesas) verificando propietario exacto
   useEffect(() => {
-    if (translationMode === 'off' || !lyrics?.lines?.length || !player.currentTrack || !isTauriEnv()) {
+    const tr = player.currentTrack
+    if (
+      translationMode === 'off' ||
+      !lyrics?.lines?.length ||
+      !tr ||
+      lyrics.ownerTrackId !== tr.id ||
+      !isTauriEnv()
+    ) {
       return
     }
+    const ownerTrackId = tr.id
     const targetLang = effectiveLyricsLang || 'en'
-    const trackKey = `${(player.currentTrack.artist || '').toLowerCase()}::${(player.currentTrack.title || '').toLowerCase()}::${lyrics.lines.length}::${targetLang}`
+    const trackKey = `${(tr.artist || '').toLowerCase()}::${(tr.title || '').toLowerCase()}::${lyrics.lines.length}::${targetLang}`
     if (translatedKeyRef.current === trackKey) {
       return
     }
@@ -512,7 +524,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
     solarApi
       .translateLyrics(trackKey, lyrics.lines, targetLang)
       .then((res) => {
-        if (alive && res) setTranslatedLyrics(res)
+        if (alive && res) setTranslatedLyrics({ ...res, ownerTrackId })
       })
       .catch(() => {
         if (alive) translatedKeyRef.current = ''
@@ -1051,17 +1063,52 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
       }
       const trimmed = q.trim()
       if (!trimmed) {
+        searchTokenRef.current += 1
+        setSearchBundle(null)
+        setIsSearching(false)
         navigateTo('home')
         return
       }
       const myTok = ++searchTokenRef.current
+      // SH-04/SH-09: limpiar resultados/conteos de la consulta anterior al instante y devolver locales sin esperar red
+      setSearchBundle(null)
       navigateTo('search')
       if (!isTauriEnv()) return
       setIsSearching(true)
+
+      solarApi
+        .searchLocalOnly(trimmed)
+        .then((localList) => {
+          if (searchTokenRef.current === myTok && Array.isArray(localList)) {
+            setSearchBundle((prev) =>
+              prev
+                ? prev
+                : {
+                    local_tracks: localList,
+                    online_tracks: [],
+                    online_artists: [],
+                    online_albums: [],
+                    online_error: null
+                  }
+            )
+          }
+        })
+        .catch(() => {})
+
       try {
         const res = await solarApi.searchHybrid(trimmed)
         if (searchTokenRef.current === myTok) {
           setSearchBundle(res)
+        }
+      } catch (err) {
+        if (searchTokenRef.current === myTok) {
+          setSearchBundle((prev) => ({
+            local_tracks: prev?.local_tracks || [],
+            online_tracks: [],
+            online_artists: [],
+            online_albums: [],
+            online_error: String(err || 'Online search failed')
+          }))
         }
       } finally {
         if (searchTokenRef.current === myTok) {
@@ -1076,6 +1123,9 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
     setSearchQuery(val)
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current)
     if (!val.trim()) {
+      searchTokenRef.current += 1
+      setSearchBundle(null)
+      setIsSearching(false)
       if (activeView === 'search') navigateTo('home')
       return
     }
@@ -1084,19 +1134,46 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
     }, 300)
   }
 
+  const handleClearSearch = useCallback(() => {
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+    searchTokenRef.current += 1
+    setSearchQuery('')
+    setSearchBundle(null)
+    setIsSearching(false)
+    navigateTo('home')
+  }, [navigateTo])
+
   const handleOpenArtist = useCallback(
-    async (artistName) => {
-      if (!artistName) return
+    async (artistInput) => {
+      const name = typeof artistInput === 'string' ? artistInput : artistInput?.name || ''
+      const browseId =
+        typeof artistInput === 'object' && artistInput
+          ? artistInput.browseId || artistInput.browse_id || null
+          : null
+      if (!name && !browseId) return
+      const myTok = ++artistTokenRef.current
       setPrevViewBeforeArtist(activeView === 'artist' ? prevViewBeforeArtist : activeView)
-      setSelectedArtist(artistName)
+      setSelectedArtist(name)
+      setArtistProfile(null)
       navigateTo('artist')
       if (!isTauriEnv()) return
       setIsLoadingArtist(true)
       try {
-        const prof = await solarApi.getArtistProfile(artistName)
-        setArtistProfile(prof)
+        const prof = await solarApi.getArtistProfile(name, browseId)
+        if (artistTokenRef.current === myTok) {
+          setArtistProfile(prof)
+        }
+      } catch {
+        if (artistTokenRef.current === myTok) {
+          setArtistProfile({ name, browse_id: browseId, not_found: true, songs: [], genres: [] })
+        }
       } finally {
-        setIsLoadingArtist(false)
+        if (artistTokenRef.current === myTok) {
+          setIsLoadingArtist(false)
+        }
       }
     },
     [activeView, prevViewBeforeArtist, navigateTo]
@@ -1352,7 +1429,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-[14px] font-extrabold text-white">{t('set_upd_title')}</p>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-white/12 border border-white/20 text-white/90">
-                          v{userPrefs?.app_version || updateInfo?.current_version || '1.2.0'}
+                          v{userPrefs?.app_version || updateInfo?.current_version || '1.2.1'}
                         </span>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-sky-400/18 border border-sky-300/30 text-sky-200">
                           {userPrefs?.platform || updateInfo?.platform || 'desktop'}
@@ -1694,6 +1771,8 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                 onCancelPrewarm={player.cancelPrewarm}
                 savedPlaylistUrl={customPlaylistUrl}
                 onSavePlaylistUrl={(url) => handleSaveUserPreferences({ playlistUrl: url, openDiscover: false })}
+                onRetrySearch={() => runSearch(searchQuery)}
+                onClearSearch={handleClearSearch}
               />
             )}
             </div>
@@ -1704,8 +1783,11 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
             streamMeta={player.streamMeta}
             isPlaying={player.isPlaying}
             isLoading={player.isLoading}
-            lyrics={lyrics}
-            translatedLyrics={translatedLyrics}
+            lyrics={lyrics?.ownerTrackId === player.currentTrack?.id ? lyrics : null}
+            isLoadingLyrics={isLoadingLyrics}
+            translatedLyrics={
+              translatedLyrics?.ownerTrackId === player.currentTrack?.id ? translatedLyrics : null
+            }
             translationMode={translationMode}
             currentTime={player.currentTime}
             onArtistClick={handleOpenArtist}
@@ -1716,7 +1798,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
           />
         </div>
 
-        {/* Cápsula inferior con Letras + Traducir ES + Teléfono QR + Volumen */}
+        {/* Cápsula inferior con Letras + Traducir + Teléfono QR + Volumen */}
         <FloatingMiniPlayer
           track={player.currentTrack}
           isPlaying={player.isPlaying}
@@ -1750,15 +1832,17 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
         />
       </div>
 
-      {/* Letras sincronizadas + Traducción Español y Romaji a pantalla completa */}
+      {/* Letras sincronizadas + Traducción y Romaji a pantalla completa */}
       <FullscreenMirage
         open={fullscreenOpen}
         track={player.currentTrack}
         streamMeta={player.streamMeta}
         palette={palette}
-        lyrics={lyrics}
+        lyrics={lyrics?.ownerTrackId === player.currentTrack?.id ? lyrics : null}
         isLoadingLyrics={isLoadingLyrics}
-        translatedLyrics={translatedLyrics}
+        translatedLyrics={
+          translatedLyrics?.ownerTrackId === player.currentTrack?.id ? translatedLyrics : null
+        }
         translationMode={translationMode}
         isTranslating={isTranslating}
         onChangeTranslationMode={handleChangeTranslationMode}

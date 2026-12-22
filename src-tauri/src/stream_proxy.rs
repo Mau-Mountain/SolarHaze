@@ -358,6 +358,29 @@ fn clean_audio_mime(raw: Option<&str>, fallback: Option<&str>) -> String {
     "audio/webm".to_string()
 }
 
+fn upstream_user_agent_for_url(url: &str) -> &'static str {
+    if url.contains("c=VISIONOS") || url.contains("c=IOS") {
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    } else {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+    }
+}
+
+/// Acota peticiones open-ended `bytes=<start>-` a bloques de 1 MiB (206 Partial Content estándar).
+/// Evita el heurístico 403 de `googlevideo.com` frente a descargas abiertas `bytes=0-` y reduce latencia inicial.
+fn normalize_upstream_range(raw: Option<&str>) -> Option<String> {
+    let r = raw?.trim();
+    let spec = r.strip_prefix("bytes=")?;
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start: u64 = start_s.trim().parse().ok()?;
+    if end_s.trim().is_empty() {
+        let end = start.saturating_add(1_048_575);
+        Some(format!("bytes={start}-{end}"))
+    } else {
+        Some(r.to_string())
+    }
+}
+
 async fn serve_remote_stream(
     method: Method,
     State(state): State<ProxyState>,
@@ -375,16 +398,23 @@ async fn serve_remote_stream(
         }
     };
 
-    let mut req = state.client.get(&entry.url).header(
-        header::USER_AGENT,
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
-    );
+    let ua = upstream_user_agent_for_url(&entry.url);
+    let mut req = state
+        .client
+        .get(&entry.url)
+        .header(header::USER_AGENT, ua)
+        .header(header::ORIGIN, "https://www.youtube.com")
+        .header(header::REFERER, "https://www.youtube.com/");
 
     if method == Method::HEAD {
         // Sondeo ligero sin descargar el stream entero (WebKitGTK / GStreamer souphttpsrc)
         req = req.header(header::RANGE, "bytes=0-0");
-    } else if let Some(range) = headers.get(header::RANGE) {
-        req = req.header(header::RANGE, range.clone());
+    } else if let Some(range_str) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some(bounded) = normalize_upstream_range(Some(range_str)) {
+            req = req.header(header::RANGE, bounded);
+        } else {
+            req = req.header(header::RANGE, range_str);
+        }
     }
 
     let upstream = match req.send().await {
@@ -766,5 +796,24 @@ mod tests {
                 let _ = std::fs::remove_file(&sample_path);
             }
         });
+    }
+
+    #[test]
+    fn test_upstream_ua_and_bounded_range_normalization() {
+        assert!(upstream_user_agent_for_url("https://rr1---sn.googlevideo.com/videoplayback?c=VISIONOS&itag=140").contains("Safari/605.1.15"));
+        assert!(upstream_user_agent_for_url("https://rr1---sn.googlevideo.com/videoplayback?c=WEB&itag=251").contains("Chrome/134"));
+        assert_eq!(
+            normalize_upstream_range(Some("bytes=0-")).as_deref(),
+            Some("bytes=0-1048575")
+        );
+        assert_eq!(
+            normalize_upstream_range(Some("bytes=1048576-")).as_deref(),
+            Some("bytes=1048576-2097151")
+        );
+        assert_eq!(
+            normalize_upstream_range(Some("bytes=0-65535")).as_deref(),
+            Some("bytes=0-65535")
+        );
+        assert_eq!(normalize_upstream_range(None), None);
     }
 }

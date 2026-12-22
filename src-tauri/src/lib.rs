@@ -163,20 +163,58 @@ async fn record_play(state: State<'_, AppState>, track: Track) -> Result<(), Str
 }
 
 #[tauri::command]
+async fn search_local_only(state: State<'_, AppState>, query: String) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.search_local_tracks(&query))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn search_hybrid(state: State<'_, AppState>, query: String) -> Result<SearchBundle, String> {
-    let local_tracks = state.db.search_local_tracks(&query).unwrap_or_default();
-    let (online_tracks, online_artists, online_albums) = match state.yt.search_music(&query).await {
-        Ok(res) => res,
-        Err(e) => {
-            state.logger.error("search", &format!("Fallo búsqueda online \"{query}\""), Some(e));
-            (vec![], vec![], vec![])
+    let db_local = state.db.clone();
+    let q_local = query.clone();
+    let local_tracks = tokio::task::spawn_blocking(move || db_local.search_local_tracks(&q_local))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
+
+    let (mut online_tracks, online_artists, online_albums, online_error) =
+        match state.yt.search_music(&query).await {
+            Ok((t, a, al)) => (t, a, al, None),
+            Err(e) => {
+                state
+                    .logger
+                    .error("search", &format!("Fallo búsqueda online \"{query}\""), Some(e.clone()));
+                (vec![], vec![], vec![], Some(e))
+            }
+        };
+
+    // SH-05: unificar portada y duración canónicas si la pista online ya está descargada localmente
+    for t in &mut online_tracks {
+        if let Some((_, _, _, dl_cov, dl_dur)) =
+            state
+                .db
+                .find_local_download_meta(&t.artist, &t.title, t.video_id.as_deref())
+        {
+            if let Some(cov) = dl_cov {
+                if !youtube::is_youtube_video_thumb(Some(cov.as_str())) {
+                    t.cover = Some(cov);
+                }
+            }
+            if dl_dur > 0.5 {
+                t.duration_seconds = dl_dur;
+            }
         }
-    };
+    }
+
     Ok(SearchBundle {
         local_tracks,
         online_tracks,
         online_artists,
         online_albums,
+        online_error,
     })
 }
 
@@ -469,19 +507,20 @@ async fn install_app_update(app: tauri::AppHandle, state: State<'_, AppState>) -
 async fn get_artist_profile(
     state: State<'_, AppState>,
     artist_name: String,
+    browse_id: Option<String>,
 ) -> Result<ArtistProfile, String> {
-    match spotify::fetch_artist_profile(&state.yt, &state.db, &artist_name).await {
+    match spotify::fetch_artist_profile(&state.yt, &state.db, &artist_name, browse_id.as_deref()).await {
         Ok(prof) => {
-            if prof.songs.is_empty() {
+            if prof.not_found || prof.songs.is_empty() {
                 state.logger.warn(
                     "artist",
-                    &format!("Perfil de \"{artist_name}\" devolvió 0 canciones"),
+                    &format!("Perfil de \"{artist_name}\" (id={}) devolvió 0 canciones", browse_id.as_deref().unwrap_or("none")),
                     None,
                 );
             } else {
                 state.logger.info(
                     "artist",
-                    &format!("Perfil \"{}\" cargado ({} canciones)", prof.name, prof.songs.len()),
+                    &format!("Perfil \"{}\" (id={}) cargado ({} canciones)", prof.name, prof.browse_id.as_deref().unwrap_or("none"), prof.songs.len()),
                 );
             }
             Ok(prof)
@@ -829,6 +868,7 @@ pub fn run() {
             get_top_tracks,
             get_downloads,
             record_play,
+            search_local_only,
             search_hybrid,
             resolve_track_stream,
             prefetch_tracks,
@@ -939,7 +979,7 @@ mod tests {
 
             // 4. Artist Profile ("TV Girl")
             let t4 = Instant::now();
-            let prof = spotify::fetch_artist_profile(&yt, &db, "TV Girl").await;
+            let prof = spotify::fetch_artist_profile(&yt, &db, "TV Girl", None).await;
             println!("[BENCH] Artist Profile 'TV Girl': {:?} ({} ms)", prof.as_ref().map(|p| (&p.name, p.songs.len(), p.banner.is_some(), p.bio.is_some())), t4.elapsed().as_millis());
 
             // 5. Synced Lyrics ("Lovers Rock" - "TV Girl")
@@ -1258,6 +1298,481 @@ mod tests {
             assert!(diag.checks.len() >= 6);
             assert!(diag.checks.iter().any(|c| c.id == "proxy_health" && c.status == "ok"));
             assert!(diag.checks.iter().any(|c| c.id == "stream_extract" && c.status == "ok"));
+        });
+    }
+
+    #[test]
+    #[ignore = "Live network QA verification for v1.2.1 (run manually with -- --ignored --nocapture)"]
+    fn test_v121_qa_live_matrix() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let db = Database::open_in_memory().expect("mem db");
+            let client = Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .unwrap();
+            let yt = YouTubeEngine::new(client.clone());
+
+            // 1. SH-01: Identidad de artista con coma/signos ("Um, Jennifer?") via browse_id y via nombre directo
+            let (um_songs, um_artists, _) = yt.search_music("Um, Jennifer?").await.expect("search Um, Jennifer?");
+            println!(
+                "[SH-01 LIVE] search('Um, Jennifer?') => songs={} artists={:?}",
+                um_songs.len(),
+                um_artists.iter().map(|a| (&a.name, &a.browse_id)).collect::<Vec<_>>()
+            );
+            let um_browse_id = um_artists
+                .iter()
+                .find(|a| a.name.to_lowercase().contains("jennifer"))
+                .and_then(|a| a.browse_id.clone());
+
+            let prof_by_id = spotify::fetch_artist_profile(&yt, &db, "Um, Jennifer?", um_browse_id.as_deref())
+                .await
+                .expect("profile Um, Jennifer? by browse_id");
+            println!(
+                "[SH-01 LIVE BY ID] name='{}' not_found={} songs={} source={:?} bio_url={:?}",
+                prof_by_id.name,
+                prof_by_id.not_found,
+                prof_by_id.songs.len(),
+                prof_by_id.listeners_source,
+                prof_by_id.bio_url
+            );
+            assert!(
+                prof_by_id.name.to_lowercase().contains("jennifer"),
+                "SH-01 FAIL: esperaba Um, Jennifer?, llegó '{}'",
+                prof_by_id.name
+            );
+            assert!(!prof_by_id.not_found, "SH-01 FAIL: Um, Jennifer? marcado como not_found");
+            for tr in &prof_by_id.songs {
+                let tl = tr.title.to_lowercase();
+                let al = tr.artist.to_lowercase();
+                assert!(
+                    !tl.contains("das haut mich nicht um") && !al.contains("ludmilla"),
+                    "SH-01 CONTAMINACION: {} - {}",
+                    tr.artist,
+                    tr.title
+                );
+            }
+
+            let prof_by_name = spotify::fetch_artist_profile(&yt, &db, "Um, Jennifer?", None)
+                .await
+                .expect("profile Um, Jennifer? by name");
+            println!(
+                "[SH-01 LIVE BY NAME] name='{}' not_found={} songs={}",
+                prof_by_name.name,
+                prof_by_name.not_found,
+                prof_by_name.songs.len()
+            );
+            assert!(
+                prof_by_name.name.to_lowercase().contains("jennifer"),
+                "SH-01 BY NAME FAIL: llegó '{}'",
+                prof_by_name.name
+            );
+
+            // Artista inexistente debe reportar not_found = true y 0 canciones
+            let prof_missing = spotify::fetch_artist_profile(&yt, &db, "NoExisteArtistaZZQ998877", None)
+                .await
+                .expect("profile missing");
+            println!(
+                "[SH-01/SH-07 MISSING] name='{}' not_found={} songs={} bio={:?}",
+                prof_missing.name,
+                prof_missing.not_found,
+                prof_missing.songs.len(),
+                prof_missing.bio
+            );
+            assert!(prof_missing.not_found, "Artista inexistente debe marcar not_found=true");
+            assert!(prof_missing.songs.is_empty(), "Artista inexistente no debe inventar pistas");
+
+            // 2. SH-02: Letras de MIRACLE (THE DO DO DO's) JAMAS deben cruzar con Hold me baby
+            let miracle_lyrics = lyrics::fetch_lyrics(&client, "MIRACLE", "THE DO DO DO's", 141.0).await;
+            println!(
+                "[SH-02 LIVE] MIRACLE lyrics => {:?}",
+                miracle_lyrics.as_ref().map(|l| (&l.source, l.synced, l.lines.len(), l.lines.first().map(|x| &x.text)))
+            );
+            if let Ok(ref lyr) = miracle_lyrics {
+                let joined = lyr.lines.iter().map(|l| l.text.to_lowercase()).collect::<Vec<_>>().join(" ");
+                assert!(
+                    !joined.contains("hold me baby") && !joined.contains("kiss!kiss!kiss"),
+                    "SH-02 FAIL: MIRACLE devolvió letras de Hold me baby!"
+                );
+            }
+
+            // 3. SH-04: Búsqueda basura debe devolver 0 resultados y búsqueda japonesa >= 1 sin filas invisibles
+            let (junk_s, junk_a, junk_al) = yt
+                .search_music("zzqnoexiste_9f8k4_!!")
+                .await
+                .expect("search junk");
+            println!(
+                "[SH-04 LIVE JUNK] songs={} artists={} albums={}",
+                junk_s.len(),
+                junk_a.len(),
+                junk_al.len()
+            );
+            assert!(
+                junk_s.is_empty() && junk_a.is_empty() && junk_al.is_empty(),
+                "SH-04 FAIL: búsqueda basura devolvió resultados"
+            );
+
+            let (jp_s, _, _) = yt.search_music("夜明け").await.expect("search jp");
+            println!("[SH-04 LIVE JP] '夜明け' => songs={}", jp_s.len());
+            assert!(!jp_s.is_empty(), "SH-04 FAIL: búsqueda japonesa vacía");
+            for s in &jp_s {
+                assert!(!s.title.trim().is_empty(), "SH-04 FAIL: título vacío en búsqueda japonesa");
+            }
+
+            // 4. SH-05: Carátula oficial cuadrada para Hold me baby kiss kis kiss do do dos
+            let (hmb_s, _, _) = yt
+                .search_music("Hold me baby kiss kis kiss do do dos")
+                .await
+                .expect("search hold me baby");
+            assert!(!hmb_s.is_empty());
+            println!(
+                "[SH-05 LIVE] #1='{}' - '{}' | cover={:?}",
+                hmb_s[0].title, hmb_s[0].artist, hmb_s[0].cover
+            );
+            assert!(hmb_s[0].title.to_lowercase().contains("hold me baby"));
+            assert!(!youtube::is_youtube_video_thumb(hmb_s[0].cover.as_deref()));
+
+            // 5. SH-08: Romaji selectivo en canción bilingüe EN+JP (Mei Semones - Shinju)
+            let shinju_lines = vec![
+                models::LyricsLine { time: 1.0, text: "I love you so much right now".into() },
+                models::LyricsLine { time: 5.0, text: "夜明けの空を見上げて".into() },
+                models::LyricsLine { time: 9.0, text: "Holding on to the summer light".into() },
+                models::LyricsLine { time: 13.0, text: "ありがとう、また明日".into() },
+            ];
+            let tr_res = lyrics::translate_and_romanize_lyrics(
+                &client,
+                &db,
+                "qa_shinju_en_jp",
+                &shinju_lines,
+                "es",
+            )
+            .await
+            .expect("translate shinju");
+            println!("[SH-08 LIVE] Shinju Romaji/Tr => {:?}", tr_res.lines);
+            assert!(
+                tr_res.lines[0].romaji.is_empty(),
+                "SH-08 FAIL: línea en inglés recibió romaji: '{}'",
+                tr_res.lines[0].romaji
+            );
+            assert!(
+                tr_res.lines[2].romaji.is_empty(),
+                "SH-08 FAIL: línea en inglés recibió romaji: '{}'",
+                tr_res.lines[2].romaji
+            );
+            assert!(
+                !tr_res.lines[1].romaji.is_empty() && !tr_res.lines[3].romaji.is_empty(),
+                "SH-08 FAIL: líneas japonesas deben recibir romaji"
+            );
+
+            // 6. SH-07: Verificación bio artista real conocido (Mild High Club)
+            let mhc = spotify::fetch_artist_profile(&yt, &db, "Mild High Club", None)
+                .await
+                .expect("mhc profile");
+            println!(
+                "[SH-07 LIVE] Mild High Club => bio_len={} bio_url={:?} listeners={:?} src={:?}",
+                mhc.bio.as_ref().map(|b| b.len()).unwrap_or(0),
+                mhc.bio_url,
+                mhc.listeners,
+                mhc.listeners_source
+            );
+            if mhc.bio.is_some() {
+                assert!(mhc.bio_url.is_some(), "SH-07: bio presente debe incluir bio_url verificable");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "Real end-to-end click -> playing benchmark with Axum stream_proxy + Chromium/Edge"]
+    fn test_v121_live_playback_timing_benchmark() {
+        use axum::{extract::Query, response::Html, routing::get, Json, Router};
+        use std::collections::HashMap;
+
+        let script_path = std::env::var("SOLARHAZE_QA_SCRIPT")
+            .expect("Set SOLARHAZE_QA_SCRIPT to qa_browser_suite.mjs path");
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let base_db = Database::open_in_memory().expect("mem db");
+            let client = Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .unwrap();
+            let (proxy_port, proxy) =
+                stream_proxy::start_local_audio_server(base_db.covers_dir.clone(), client.clone())
+                    .await
+                    .expect("proxy");
+            let qa_log_dir = std::env::temp_dir().join("solarhaze_qa_bench_log");
+            let qa_logger = Arc::new(logger::DiagLogger::new(&qa_log_dir));
+            qa_logger.clear();
+            proxy.set_logger(qa_logger.clone());
+
+            // Collect real local audio files from user's Music directory (or temp WAVs if none)
+            let mut local_files: Vec<(String, std::path::PathBuf)> = Vec::new();
+            if let Some(home) = dirs::audio_dir() {
+                let mut stack = vec![home];
+                while let Some(dir) = stack.pop() {
+                    if local_files.len() >= 10 {
+                        break;
+                    }
+                    if let Ok(rd) = std::fs::read_dir(&dir) {
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            if p.is_dir() {
+                                stack.push(p);
+                            } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                                let ext_l = ext.to_lowercase();
+                                if matches!(ext_l.as_str(), "m4a" | "mp3" | "wav" | "ogg" | "flac") {
+                                    let label = p
+                                        .file_name()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("local")
+                                        .to_string();
+                                    local_files.push((label, p));
+                                    if local_files.len() >= 10 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let cold_cases: Vec<(&str, &str, f64)> = vec![
+                ("THE DO DO DO's", "Hold me baby,kiss!kiss!kiss!", 200.0),
+                ("Mild High Club", "Homage", 177.0),
+                ("TV Girl", "Lovers Rock", 214.0),
+                ("Kaneko Ayano", "Gomenne", 228.0),
+                ("XTC", "That's Really Super, Supergirl", 201.0),
+                ("Jordana", "Better in the Dark", 156.0),
+            ];
+
+            let local_files_arc = Arc::new(local_files);
+            let cold_cases_arc = Arc::new(
+                cold_cases
+                    .into_iter()
+                    .map(|(a, t, d)| (a.to_string(), t.to_string(), d))
+                    .collect::<Vec<_>>(),
+            );
+            let proxy_arc = Arc::new(proxy);
+            let client_arc = client.clone();
+
+            let lf_plan = local_files_arc.clone();
+            let cc_plan = cold_cases_arc.clone();
+            let lf_res = local_files_arc.clone();
+            let p_res_l = proxy_arc.clone();
+            let cc_res = cold_cases_arc.clone();
+            let p_res_c = proxy_arc.clone();
+            let c_res_c = client_arc.clone();
+
+            let player_html = r#"<!doctype html><html><body>
+<audio id="a" preload="auto"></audio>
+<script>
+window.__runClickToPlaying = async (endpoint) => {
+  const clickAt = performance.now();
+  const audio = document.getElementById('a');
+  audio.pause();
+  audio.removeAttribute('src');
+  let waitingCount = 0;
+  let loadedMetadataMs = -1;
+  let resolveMs = -1;
+  try {
+    const res = await fetch(endpoint);
+    const data = await res.json();
+    resolveMs = performance.now() - clickAt;
+    if (!data.audio_url) {
+      return { ok: false, resolveMs, loadedMetadataMs, clickToPlayingMs: -1, waitingCount, source: data.error || 'err' };
+    }
+    const candidates = [data.audio_url];
+    if (data.fallback_audio_url && data.fallback_audio_url !== data.audio_url) {
+      candidates.push(data.fallback_audio_url);
+    }
+    let lastErr = 'unknown';
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const url = candidates[idx];
+      const attempt = await new Promise((resolve) => {
+        let done = false;
+        const timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          cleanup();
+          resolve({ ok: false, err: 'timeout' });
+        }, 12000);
+        const onMeta = () => { if (loadedMetadataMs < 0) loadedMetadataMs = performance.now() - clickAt; };
+        const onWait = () => { waitingCount++; };
+        const onPlaying = () => {
+          if (done) return;
+          done = true;
+          const clickToPlayingMs = performance.now() - clickAt;
+          cleanup();
+          audio.pause();
+          resolve({ ok: true, clickToPlayingMs });
+        };
+        const onError = () => {
+          if (done) return;
+          done = true;
+          cleanup();
+          resolve({ ok: false, err: 'audio_error_' + (audio.error?.code || 0) });
+        };
+        const cleanup = () => {
+          clearTimeout(timer);
+          audio.removeEventListener('loadedmetadata', onMeta);
+          audio.removeEventListener('waiting', onWait);
+          audio.removeEventListener('playing', onPlaying);
+          audio.removeEventListener('error', onError);
+        };
+        audio.addEventListener('loadedmetadata', onMeta);
+        audio.addEventListener('waiting', onWait);
+        audio.addEventListener('playing', onPlaying);
+        audio.addEventListener('error', onError);
+        audio.volume = 0.01;
+        audio.src = url;
+        audio.load();
+        audio.play().catch((e) => {
+          if (done) return;
+          done = true;
+          cleanup();
+          resolve({ ok: false, err: String(e) });
+        });
+      });
+      if (attempt.ok) {
+        const tag = idx === 0 ? (data.source_label || '') : ((data.source_label || '') + '+fallback');
+        return { ok: true, resolveMs, loadedMetadataMs, clickToPlayingMs: attempt.clickToPlayingMs, waitingCount, source: tag };
+      }
+      lastErr = attempt.err;
+    }
+    return { ok: false, resolveMs, loadedMetadataMs, clickToPlayingMs: performance.now() - clickAt, waitingCount, source: lastErr };
+  } catch (e) {
+    return { ok: false, resolveMs, loadedMetadataMs, clickToPlayingMs: -1, waitingCount, source: String(e) };
+  }
+};
+</script></body></html>"#;
+
+            let app = Router::new()
+                .route("/qa/player.html", get(move || async move { Html(player_html) }))
+                .route(
+                    "/qa/plan",
+                    get(move || {
+                        let lf = lf_plan.clone();
+                        let cc = cc_plan.clone();
+                        async move {
+                            let local: Vec<_> = lf
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (lbl, _))| {
+                                    serde_json::json!({
+                                        "label": lbl,
+                                        "endpoint": format!("/qa/resolve_local?idx={i}")
+                                    })
+                                })
+                                .collect();
+                            let cold: Vec<_> = cc
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (a, t, _))| {
+                                    serde_json::json!({
+                                        "label": format!("{a} - {t}"),
+                                        "endpoint": format!("/qa/resolve_cold?idx={i}")
+                                    })
+                                })
+                                .collect();
+                            Json(serde_json::json!({ "local": local, "cold": cold }))
+                        }
+                    }),
+                )
+                .route(
+                    "/qa/resolve_local",
+                    get(move |Query(q): Query<HashMap<String, String>>| {
+                        let lf = lf_res.clone();
+                        let _proxy = p_res_l.clone();
+                        async move {
+                            let idx: usize = q.get("idx").and_then(|v| v.parse().ok()).unwrap_or(0);
+                            if let Some((_, path)) = lf.get(idx) {
+                                let t0 = std::time::Instant::now();
+                                let audio_url = stream_proxy::ProxyState::local_file_url(
+                                    proxy_port,
+                                    &path.to_string_lossy(),
+                                );
+                                Json(serde_json::json!({
+                                    "audio_url": audio_url,
+                                    "source_label": "local-disk",
+                                    "elapsed_ms": t0.elapsed().as_millis()
+                                }))
+                            } else {
+                                Json(serde_json::json!({ "error": "bad idx" }))
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/qa/resolve_cold",
+                    get(move |Query(q): Query<HashMap<String, String>>| {
+                        let cc = cc_res.clone();
+                        let proxy = p_res_c.clone();
+                        let client = c_res_c.clone();
+                        async move {
+                            let idx: usize = q.get("idx").and_then(|v| v.parse().ok()).unwrap_or(0);
+                            if let Some((artist, title, dur)) = cc.get(idx) {
+                                // Fresh YouTubeEngine + fresh in-memory DB => guaranteed 100% COLD stream resolution!
+                                let fresh_db = Database::open_in_memory().expect("fresh mem db");
+                                let fresh_yt = YouTubeEngine::new(client.clone());
+                                let tr = Track {
+                                    id: format!("qa_cold_{idx}"),
+                                    title: title.clone(),
+                                    artist: artist.clone(),
+                                    album: String::new(),
+                                    duration_seconds: *dur,
+                                    cover: None,
+                                    file_path: None,
+                                    folder_id: None,
+                                    is_online: true,
+                                    is_spotify: false,
+                                    is_download: false,
+                                    video_id: None,
+                                    source: Some("YouTube Music".into()),
+                                    format: Some("STREAM".into()),
+                                    play_count: 0,
+                                    added_at: None,
+                                };
+                                match fresh_yt
+                                    .resolve_stream_with_codec(&fresh_db, &proxy, proxy_port, &tr, true, Some("aac"))
+                                    .await
+                                {
+                                    Ok(res) => Json(serde_json::json!({
+                                        "audio_url": res.audio_url,
+                                        "fallback_audio_url": res.fallback_audio_url,
+                                        "compat_audio_url": res.compat_audio_url,
+                                        "source_label": res.source_label,
+                                        "elapsed_ms": res.elapsed_ms,
+                                        "codec": res.codec
+                                    })),
+                                    Err(e) => Json(serde_json::json!({ "error": e })),
+                                }
+                            } else {
+                                Json(serde_json::json!({ "error": "bad idx" }))
+                            }
+                        }
+                    }),
+                );
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let bridge_port = listener.local_addr().unwrap().port();
+            let srv = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            let status = tokio::process::Command::new("node")
+                .arg(&script_path)
+                .env("SOLARHAZE_LIVE_BRIDGE_URL", format!("http://127.0.0.1:{bridge_port}"))
+                .status()
+                .await
+                .expect("run node qa_browser_suite.mjs");
+
+            srv.abort();
+            for entry in qa_logger.list() {
+                println!("[PROXY LOG] [{}] {} | {:?}", entry.level, entry.message, entry.details);
+            }
+            assert!(status.success(), "Live playback timing benchmark failed");
         });
     }
 }

@@ -85,6 +85,7 @@ export default function SidebarNav({
               onClick={onRescanFolders}
               disabled={isScanning}
               title={t('sb_rescan_folders')}
+              aria-label={t('sb_rescan_folders')}
               className="w-5 h-5 rounded-full bg-white/10 hover:bg-white/24 text-white/85 flex items-center justify-center cursor-pointer border-none disabled:opacity-40"
             >
               <span className={isScanning ? 'animate-spin inline-flex' : 'inline-flex'}>
@@ -95,6 +96,7 @@ export default function SidebarNav({
               type="button"
               onClick={onAddFolder}
               title={t('sb_add_folder_title')}
+              aria-label={t('sb_add_folder_title')}
               className="w-5 h-5 rounded-full bg-white/14 hover:bg-white/28 text-white flex items-center justify-center cursor-pointer border-none"
             >
               <PlusIcon size={11} />

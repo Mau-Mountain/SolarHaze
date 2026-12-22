@@ -27,6 +27,7 @@ export const solarApi = {
   getTopTracks: () => tauriInvoke('get_top_tracks'),
   getDownloads: () => tauriInvoke('get_downloads'),
   recordPlay: (track) => tauriInvoke('record_play', { track }),
+  searchLocalOnly: (query) => tauriInvoke('search_local_only', { query }),
   searchHybrid: (query) => tauriInvoke('search_hybrid', { query }),
   resolveTrackStream: (track, forceFresh = false, preferredCodec = null) =>
     tauriInvoke('resolve_track_stream', { track, forceFresh, preferredCodec }),
@@ -48,8 +49,8 @@ export const solarApi = {
     }),
   checkForUpdates: () => tauriInvoke('check_for_updates'),
   installAppUpdate: () => tauriInvoke('install_app_update'),
-  getArtistProfile: (artistName) =>
-    tauriInvoke('get_artist_profile', { artistName }),
+  getArtistProfile: (artistName, browseId = null) =>
+    tauriInvoke('get_artist_profile', { artistName, browseId }),
   getLyrics: (title, artist, durationSeconds = 0) =>
     tauriInvoke('get_lyrics', { title, artist, durationSeconds }),
   translateLyrics: (trackKey, lines, targetLang = 'es') =>

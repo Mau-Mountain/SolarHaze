@@ -11,8 +11,9 @@ import {
 
 function formatTime(sec) {
   if (!Number.isFinite(sec) || sec <= 0) return '--:--'
-  const m = Math.floor(sec / 60)
-  const s = Math.floor(sec % 60)
+  const total = Math.round(sec)
+  const m = Math.floor(total / 60)
+  const s = total % 60
   return `${m}:${s < 10 ? '0' : ''}${s}`
 }
 
@@ -39,7 +40,17 @@ function TrackRow({
 }) {
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-label={t('aria_play_track', { title: track.title || '' })}
       onClick={onPlay}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onPlay?.()
+        }
+      }}
       onMouseEnter={() => track.is_online && onPrewarm?.(track)}
       onMouseLeave={() => track.is_online && onCancelPrewarm?.()}
       className={`sh-track-row group grid grid-cols-[38px_minmax(0,2fr)_minmax(110px,1.05fr)_56px_54px] items-center gap-3 px-[12px] py-[7px] cursor-pointer ${
@@ -47,7 +58,7 @@ function TrackRow({
       }`}
     >
       {/* Índice 01 / 02 o indicador cian activo */}
-      <div className="flex items-center justify-center text-[12px] font-mono text-white/70">
+      <div className="flex items-center justify-center text-[12px] font-mono text-white/78">
         {isCurrent && isPlaying ? (
           <div className="flex items-end gap-[2px] h-3.5">
             <span className="sh-eq-bar" />
@@ -89,16 +100,18 @@ function TrackRow({
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-bold text-white truncate leading-snug">
+          <p title={track.title} className="text-[13px] font-bold text-white truncate leading-snug">
             {track.title}
           </p>
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation()
-              if (track.artist) onArtistClick?.(track.artist)
+              if (track.artist) onArtistClick?.({ name: track.artist })
             }}
-            className="text-[11.5px] text-white/65 hover:text-[#7DD3FC] truncate block max-w-full cursor-pointer bg-transparent border-none text-left transition-colors"
+            title={track.artist}
+            aria-label={t('aria_open_artist', { artist: track.artist || '' })}
+            className="text-[11.5px] text-white/78 hover:text-[#7DD3FC] truncate block max-w-full cursor-pointer bg-transparent border-none text-left transition-colors"
           >
             {track.artist}
           </button>
@@ -106,7 +119,7 @@ function TrackRow({
       </div>
 
       {/* Álbum */}
-      <div className="text-[12px] text-white/62 truncate">
+      <div title={track.album || ''} className="text-[12px] text-white/76 truncate">
         {track.album || '—'}
       </div>
 
@@ -119,9 +132,11 @@ function TrackRow({
             onToggleFavorite?.(track)
           }}
           className={`w-[24px] h-[24px] flex items-center justify-center bg-transparent border-none cursor-pointer transition-all hover:scale-110 ${
-            isFavorite ? 'opacity-100' : 'text-white/30 hover:text-white/90 opacity-60 group-hover:opacity-100'
+            isFavorite ? 'opacity-100' : 'text-white/55 hover:text-white opacity-75 group-hover:opacity-100'
           }`}
           title={isFavorite ? t('track_fav_remove') : t('track_fav_add')}
+          aria-label={isFavorite ? t('track_fav_remove') : t('track_fav_add')}
+          aria-pressed={Boolean(isFavorite)}
         >
           <HeartIcon active={isFavorite} size={14} />
         </button>
@@ -135,9 +150,10 @@ function TrackRow({
               onDownload?.(track)
             }}
             className={`w-[24px] h-[24px] flex items-center justify-center bg-transparent border-none cursor-pointer transition-all hover:scale-110 ${
-              isDownloaded ? 'opacity-100' : 'text-white/30 hover:text-white/90 opacity-0 group-hover:opacity-100'
+              isDownloaded ? 'opacity-100' : 'text-white/55 hover:text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
             }`}
             title={isDownloaded ? t('track_dl_done') : t('track_dl_action')}
+            aria-label={isDownloaded ? t('track_dl_done') : t('track_dl_action')}
           >
             <DownloadIcon downloaded={isDownloaded} spinning={isDownloading} size={14} />
           </button>
@@ -147,7 +163,7 @@ function TrackRow({
       </div>
 
       {/* Duración */}
-      <div className="text-right text-[12px] font-mono text-white/68">
+      <div className="text-right text-[12px] font-mono text-white/82">
         {formatTime(track.duration_seconds)}
       </div>
     </div>
@@ -183,7 +199,9 @@ export default function TrackListView({
   onCancelPrewarm,
   allLocalTracks = [],
   savedPlaylistUrl = '',
-  onSavePlaylistUrl
+  onSavePlaylistUrl,
+  onRetrySearch,
+  onClearSearch
 }) {
   const { t } = useI18n()
   const [localFilter, setLocalFilter] = useState('')
@@ -324,13 +342,23 @@ export default function TrackListView({
     const onlineList = searchBundle?.online_tracks || []
     const artistsList = searchBundle?.online_artists || []
     const albumsList = searchBundle?.online_albums || []
+    const onlineError = searchBundle?.online_error || null
+    const countsReady = !isLoadingList || Boolean(searchBundle)
 
     const pills = [
       { id: 'all', label: t('search_tab_all') },
-      { id: 'songs', label: t('search_tab_songs', { count: localList.length + onlineList.length }) },
-      { id: 'artists', label: t('search_tab_artists', { count: artistsList.length }) },
-      { id: 'albums', label: t('search_tab_albums', { count: albumsList.length }) }
+      { id: 'songs', label: t('search_tab_songs', { count: countsReady ? localList.length + onlineList.length : '…' }) },
+      { id: 'artists', label: t('search_tab_artists', { count: countsReady && !isLoadingList ? artistsList.length : '…' }) },
+      { id: 'albums', label: t('search_tab_albums', { count: countsReady && !isLoadingList ? albumsList.length : '…' }) }
     ]
+
+    const totalAll = localList.length + onlineList.length + artistsList.length + albumsList.length
+    const isTabEmpty =
+      !isLoadingList &&
+      ((searchFilter === 'all' && totalAll === 0) ||
+        (searchFilter === 'songs' && localList.length + onlineList.length === 0) ||
+        (searchFilter === 'artists' && artistsList.length === 0) ||
+        (searchFilter === 'albums' && albumsList.length === 0))
 
     return (
       <div className="sh-animate-view flex flex-col gap-5 pb-4">
@@ -340,20 +368,23 @@ export default function TrackListView({
             <h1 className="text-[28px] font-black tracking-[-0.03em] text-white mt-1.5">
               {t('search_results_for', { query: searchQuery })}
             </h1>
-            <p className="text-[12px] text-white/70 mt-0.5">
-              {t('search_summary', { local: localList.length, online: onlineList.length, artists: artistsList.length })}
+            <p className="text-[12px] text-white/78 mt-0.5">
+              {isLoadingList
+                ? t('search_loading_summary')
+                : t('search_summary', { local: localList.length, online: onlineList.length, artists: artistsList.length })}
             </p>
           </div>
-          <div className="flex items-center gap-1 p-1 rounded-full bg-black/20 border border-white/24">
+          <div className="flex items-center gap-1 p-1 rounded-full bg-black/30 border border-white/24">
             {pills.map((p) => (
               <button
                 key={p.id}
                 type="button"
+                aria-pressed={searchFilter === p.id}
                 onClick={() => setSearchFilter(p.id)}
                 className={`px-3 py-1 rounded-full text-[11.5px] font-bold cursor-pointer border-none transition-all ${
                   searchFilter === p.id
                     ? 'sh-nav-active'
-                    : 'bg-transparent text-white/80 hover:text-white'
+                    : 'bg-transparent text-white/85 hover:text-white'
                 }`}
               >
                 {p.label}
@@ -362,13 +393,40 @@ export default function TrackListView({
           </div>
         </div>
 
-        {isLoadingList ? (
-          <div className="py-16 flex flex-col items-center gap-3 text-white/75">
+        {/* Aviso explícito si el proveedor online falló (sin ocultar resultados locales!) */}
+        {!isLoadingList && onlineError && (
+          <div className="p-3.5 rounded-[16px] bg-amber-500/16 border border-amber-300/40 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-[12.5px] font-extrabold text-amber-100">{t('search_online_err_title')}</p>
+              <p className="text-[11.5px] text-white/80 mt-0.5">{t('search_online_err_sub')}</p>
+            </div>
+            {onRetrySearch && (
+              <button
+                type="button"
+                onClick={onRetrySearch}
+                className="sh-pill-btn px-3.5 py-1.5 text-[11.5px] font-bold shrink-0"
+              >
+                <RefreshIcon size={12} />
+                <span>{t('search_retry_btn')}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {isLoadingList && localList.length === 0 ? (
+          <div className="py-16 flex flex-col items-center gap-3 text-white/80">
             <span className="w-7 h-7 rounded-full border-2 border-white/25 border-t-[#7DD3FC] animate-spin" />
             <span className="text-[13px] font-semibold">{t('search_loading')}</span>
           </div>
         ) : (
           <>
+            {isLoadingList && localList.length > 0 && (
+              <div className="flex items-center gap-2 text-[12px] text-[#7DD3FC] font-semibold">
+                <span className="w-3.5 h-3.5 rounded-full border-2 border-white/25 border-t-[#7DD3FC] animate-spin" />
+                <span>{t('search_loading')}</span>
+              </div>
+            )}
+
             {(searchFilter === 'all' || searchFilter === 'artists') && artistsList.length > 0 && (
               <section>
                 <h3 className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#7DD3FC] mb-2.5">
@@ -379,20 +437,21 @@ export default function TrackListView({
                     <button
                       key={`${art.name}-${art.browse_id}`}
                       type="button"
-                      onClick={() => onArtistClick?.(art.name)}
+                      onClick={() => onArtistClick?.({ name: art.name, browseId: art.browse_id })}
+                      aria-label={t('aria_open_artist', { artist: art.name })}
                       className="group p-3 rounded-[20px] bg-white/[0.08] hover:bg-white/[0.18] border border-white/22 hover:border-white/50 flex flex-col items-center text-center gap-2 cursor-pointer transition-all hover:-translate-y-0.5"
                     >
                       <div className="w-[74px] h-[74px] rounded-full overflow-hidden border-[1.5px] border-white/60 shadow-md">
                         {art.thumbnail ? (
-                          <img src={art.thumbnail} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                          <img src={art.thumbnail} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover object-[50%_22%]" />
                         ) : (
                           <div className="w-full h-full bg-gradient-to-br from-sky-400 to-pink-500 flex items-center justify-center text-lg font-black text-white">
                             {art.name.slice(0, 1)}
                           </div>
                         )}
                       </div>
-                      <p className="text-[12.5px] font-bold text-white truncate w-full">{art.name}</p>
-                      <span className="text-[10.5px] text-white/60">{t('home_label_artist')}</span>
+                      <p title={art.name} className="text-[12.5px] font-bold text-white truncate w-full">{art.name}</p>
+                      <span className="text-[10.5px] text-white/72">{t('home_label_artist')}</span>
                     </button>
                   ))}
                 </div>
@@ -419,8 +478,8 @@ export default function TrackListView({
                           <div className="w-full h-full bg-gradient-to-br from-sky-400 to-indigo-500" />
                         )}
                       </div>
-                      <p className="text-[12px] font-bold text-white truncate">{alb.title}</p>
-                      <p className="text-[10.5px] text-white/62 truncate">
+                      <p title={alb.title} className="text-[12px] font-bold text-white truncate">{alb.title}</p>
+                      <p title={alb.artist} className="text-[10.5px] text-white/75 truncate">
                         {alb.artist}{alb.year ? ` · ${alb.year}` : ''}
                       </p>
                     </button>
@@ -481,6 +540,43 @@ export default function TrackListView({
                   ))}
                 </div>
               </section>
+            )}
+
+            {isTabEmpty && (
+              <div className="py-14 px-6 text-center rounded-[20px] bg-black/26 border border-white/16 flex flex-col items-center gap-3">
+                <p className="text-[16px] font-extrabold text-white">
+                  {t('search_empty_title', { query: searchQuery })}
+                </p>
+                <p className="text-[12.5px] text-white/75 max-w-md">
+                  {searchFilter === 'artists'
+                    ? t('search_empty_tab_artists', { query: searchQuery })
+                    : searchFilter === 'albums'
+                    ? t('search_empty_tab_albums', { query: searchQuery })
+                    : searchFilter === 'songs'
+                    ? t('search_empty_tab_songs', { query: searchQuery })
+                    : t('search_empty_tab_all')}
+                </p>
+                <div className="flex items-center gap-2 mt-1">
+                  {onClearSearch && (
+                    <button
+                      type="button"
+                      onClick={onClearSearch}
+                      className="sh-pill-btn px-4 py-1.5 text-[12px] font-bold"
+                    >
+                      {t('search_clear_btn')}
+                    </button>
+                  )}
+                  {onlineError && onRetrySearch && (
+                    <button
+                      type="button"
+                      onClick={onRetrySearch}
+                      className="sh-pill-btn px-4 py-1.5 text-[12px] font-bold"
+                    >
+                      {t('search_retry_btn')}
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
           </>
         )}
@@ -548,6 +644,7 @@ export default function TrackListView({
               disabled={filteredTracks.length === 0}
               onClick={() => onPlayAll?.(filteredTracks)}
               title={t('btn_play')}
+              aria-label={t('btn_play')}
               className="sh-play-orb w-[44px] h-[44px] disabled:opacity-45"
             >
               <PlayIcon size={18} />

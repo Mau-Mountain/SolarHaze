@@ -8,6 +8,17 @@ import {
   FolderIcon
 } from './SolarIcons'
 
+function extractPrimaryArtist(raw) {
+  const s = (raw || '').trim()
+  if (!s) return ''
+  // Preserve artist names with punctuation like "Um, Jennifer?" or "Tyler, The Creator"
+  if (/[?!]/.test(s)) return s
+  const firstComma = s.indexOf(',')
+  if (firstComma > 0 && firstComma < 4) return s
+  const beforeFeat = s.split(/\s+(?:feat\.?|ft\.?|featuring)\s+/i)[0].trim()
+  return beforeFeat.split(';')[0].trim() || s
+}
+
 /**
  * HomeDashboardView — Inicio estilo Spotify adaptado a Liquid Gel (exacto a Propuesta 01):
  * - Chips de filtro arriba
@@ -68,7 +79,7 @@ export default function HomeDashboardView({
     const map = new Map()
     const push = (t, weight) => {
       if (!t?.artist) return
-      const name = t.artist.split(',')[0].trim()
+      const name = extractPrimaryArtist(t.artist)
       if (!name || name.toLowerCase() === 'artista' || name.toLowerCase() === 'artista desconocido') return
       const key = name.toLowerCase()
       const cur = map.get(key) || { name, cover: null, score: 0 }
@@ -91,12 +102,13 @@ export default function HomeDashboardView({
     for (const t of pool) {
       const alb = (t.album || '').trim()
       if (!alb || /descubrimiento|youtube|single|desconocido/i.test(alb)) continue
-      const key = `${alb.toLowerCase()}::${(t.artist || '').split(',')[0].trim().toLowerCase()}`
+      const primaryArtist = extractPrimaryArtist(t.artist)
+      const key = `${alb.toLowerCase()}::${primaryArtist.toLowerCase()}`
       if (!map.has(key)) {
         map.set(key, {
           id: key,
           title: alb,
-          artist: (t.artist || '').split(',')[0].trim(),
+          artist: primaryArtist,
           cover: t.cover || null,
           tracks: [t]
         })
@@ -251,7 +263,16 @@ export default function HomeDashboardView({
           {quickTiles.map((tile) => (
             <div
               key={tile.id}
+              role="button"
+              tabIndex={0}
+              title={tile.title}
               onClick={tile.onClick}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  tile.onClick?.()
+                }
+              }}
               onMouseEnter={() => tile.track?.is_online && onPrewarm?.(tile.track)}
               onMouseLeave={() => tile.track?.is_online && onCancelPrewarm?.()}
               className="group relative h-[54px] rounded-[14px] overflow-hidden flex items-center gap-2.5 pr-3 bg-white/[0.12] hover:bg-white/[0.22] border border-white/26 hover:border-white/46 transition-all duration-200 cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,0.4)]"
@@ -327,7 +348,15 @@ export default function HomeDashboardView({
               return (
                 <div
                   key={`${tr.id}_${idx}`}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onPlayTrack(tr, recentTracks, idx)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      onPlayTrack(tr, recentTracks, idx)
+                    }
+                  }}
                   onMouseEnter={() => tr.is_online && onPrewarm?.(tr)}
                   onMouseLeave={() => tr.is_online && onCancelPrewarm?.()}
                   className={`group p-2.5 rounded-[18px] border transition-all duration-200 cursor-pointer flex flex-col gap-2.5 ${
@@ -355,16 +384,17 @@ export default function HomeDashboardView({
                     )}
                   </div>
                   <div className="min-w-0">
-                    <p className="text-[13px] font-extrabold text-white truncate leading-snug">
+                    <p title={tr.title} className="text-[13px] font-extrabold text-white truncate leading-snug">
                       {tr.title}
                     </p>
                     <button
                       type="button"
+                      title={tr.artist}
                       onClick={(e) => {
                         e.stopPropagation()
                         tr.artist && onArtistClick?.(tr.artist)
                       }}
-                      className="text-[11.5px] text-white/68 hover:text-[#7DD3FC] truncate block max-w-full bg-transparent border-none text-left cursor-pointer mt-0.5 transition-colors"
+                      className="text-[11.5px] text-white/75 hover:text-[#7DD3FC] truncate block max-w-full bg-transparent border-none text-left cursor-pointer mt-0.5 transition-colors"
                     >
                       {tr.artist}
                     </button>
