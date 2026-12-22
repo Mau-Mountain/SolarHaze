@@ -34,7 +34,7 @@
   "bundle": {
     "active": true,
     "targets": ["appimage", "deb"],
-    "category": "AudioVideo",
+    "category": "Music",
     "shortDescription": "Reproductor musical híbrido nativo con interfaz Liquid Gel",
     "longDescription": "SolarHaze combina tu biblioteca musical local, streaming instantáneo, letras sincronizadas con traducción, Discord Rich Presence y control móvil LAN en una aplicación nativa en Rust.",
     "icon": [
@@ -46,8 +46,7 @@
     ],
     "linux": {
       "deb": {
-        "section": "sound",
-        "depends": []
+        "section": "sound"
       },
       "appimage": {
         "bundleMediaFramework": true
