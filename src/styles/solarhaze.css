@@ -1,0 +1,327 @@
+@import "tailwindcss";
+
+:root {
+  --sh-bg-deep: #091b2c;
+  --sh-cyan: #38bdf8;
+  --sh-sky: #7dd3fc;
+  --sh-coral: #ff477e;
+  --sh-peach: #ff9a5c;
+  --sh-mint: #4ade80;
+  --sh-text: #f8fcff;
+  --sh-text-soft: rgba(240, 249, 255, 0.72);
+  --sh-text-muted: rgba(230, 244, 255, 0.48);
+  --spring-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --spring-fluid: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  *:focus,
+  *:focus-visible {
+    outline: none !important;
+  }
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--sh-bg-deep);
+  color: var(--sh-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* Scrollbar cristalino integrado dentro de paneles redondeados (nunca sobresale por las esquinas) */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+  margin-block: 14px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+  transition: background 0.2s ease;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.44);
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.sh-scroll-inner {
+  scrollbar-gutter: stable;
+}
+
+/* ========================
+   GRUPO 2: FRUTIGER LIQUID GEL (EXACTO AL BOCETO)
+   ======================== */
+
+.sh-glass-panel {
+  position: relative;
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.07) 55%,
+    rgba(15, 35, 68, 0.34) 100%
+  );
+  backdrop-filter: blur(22px) saturate(195%);
+  -webkit-backdrop-filter: blur(22px) saturate(195%);
+  border: 1.5px solid rgba(255, 255, 255, 0.44);
+  border-radius: 26px;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.72),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.18),
+    0 18px 44px rgba(0, 20, 50, 0.38);
+}
+
+.sh-liquid-capsule {
+  position: relative;
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.10) 100%
+  );
+  backdrop-filter: url(#sh-liquid-bezel) blur(24px) saturate(210%);
+  -webkit-backdrop-filter: url(#sh-liquid-bezel) blur(24px) saturate(210%);
+  border: 1.5px solid rgba(255, 255, 255, 0.58);
+  border-radius: 999px;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.85),
+    0 16px 38px rgba(0, 30, 70, 0.38);
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.lite-mode .sh-liquid-capsule {
+  backdrop-filter: blur(18px) saturate(185%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(185%) !important;
+}
+
+.sh-liquid-capsule::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    220px circle at var(--mx, 50%) var(--my, 0%),
+    rgba(255, 255, 255, 0.24),
+    transparent 70%
+  );
+  opacity: var(--glint, 0);
+  transition: opacity 0.25s ease;
+}
+
+/* Cápsula activa blanca-celeste cristalina (top nav y sidebar) */
+.sh-nav-active {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(186, 230, 253, 0.82) 100%);
+  color: #0b2447 !important;
+  font-weight: 800;
+  box-shadow:
+    inset 0 1.5px 0 #ffffff,
+    0 4px 14px rgba(56, 189, 248, 0.45);
+}
+
+/* Botón circular principal caramelo coral-naranja (exacto al boceto) */
+.sh-play-orb {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  cursor: pointer;
+  color: #ffffff;
+  background: linear-gradient(180deg, #ff9a5c 0%, #ff477e 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, 0.78),
+    0 8px 20px rgba(255, 71, 126, 0.55);
+  transition: transform 0.26s var(--spring-bounce), box-shadow 0.22s ease;
+  overflow: hidden;
+}
+.sh-play-orb::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 16%;
+  right: 16%;
+  height: 40%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0));
+  pointer-events: none;
+}
+.sh-play-orb:hover {
+  transform: scale(1.07);
+  box-shadow:
+    inset 0 2px 3px rgba(255, 255, 255, 0.9),
+    0 12px 26px rgba(255, 71, 126, 0.72);
+}
+.sh-play-orb:active {
+  transform: scale(0.92);
+  transition-duration: 0.08s;
+}
+
+/* Botones cápsula de cristal (Aleatorio, Actualizar, etc.) */
+.sh-pill-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  color: #ffffff;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.11) 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.56);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.8),
+    0 8px 20px rgba(0, 26, 62, 0.26);
+  transition: transform 0.26s var(--spring-bounce), background 0.2s ease, box-shadow 0.2s ease;
+}
+.sh-pill-btn:hover {
+  transform: translateY(-1px) scale(1.03);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.16) 100%);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.9),
+    0 10px 24px rgba(56, 189, 248, 0.32);
+}
+.sh-pill-btn:active {
+  transform: scale(0.94);
+  transition-duration: 0.08s;
+}
+
+/* Sello cian-menta SPOTIFY PICK (exacto al boceto) */
+.sh-stamp {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  background: linear-gradient(90deg, #38bdf8 0%, #4ade80 100%);
+  color: #042436;
+  font-weight: 800;
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 #ffffff;
+}
+
+/* Filas de canciones: limpias y exactas al boceto */
+.sh-track-row {
+  position: relative;
+  border-radius: 16px;
+  border: 1px solid transparent;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.22s var(--spring-fluid);
+}
+.sh-track-row:hover {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+.sh-track-row.active {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.32), rgba(244, 114, 182, 0.22));
+  border-color: rgba(255, 255, 255, 0.50);
+  box-shadow: inset 0 1.5px 0 rgba(255, 255, 255, 0.58);
+}
+
+/* Barra de progreso líquida cian estilo Apple Music / Grupo 2 */
+.sh-scrubber-wrap {
+  position: relative;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.sh-scrubber-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: visible;
+  position: relative;
+  transition: height 0.22s var(--spring-bounce);
+}
+.sh-scrubber-wrap:hover .sh-scrubber-track,
+.sh-scrubber-wrap.dragging .sh-scrubber-track {
+  height: 9px;
+}
+.sh-scrubber-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--sh-dyn-grad, linear-gradient(90deg, #38bdf8 0%, #7dd3fc 100%));
+  box-shadow: 0 0 12px rgba(var(--sh-dyn-c1, 56, 189, 248), 0.65);
+  position: relative;
+}
+.sh-scrubber-thumb {
+  position: absolute;
+  right: -6px;
+  top: 50%;
+  transform: translateY(-50%) scale(0.7);
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35), 0 0 10px rgba(56, 189, 248, 0.8);
+  opacity: 0;
+  transition: transform 0.2s var(--spring-bounce), opacity 0.18s ease;
+}
+.sh-scrubber-wrap:hover .sh-scrubber-thumb,
+.sh-scrubber-wrap.dragging .sh-scrubber-thumb {
+  opacity: 1;
+  transform: translateY(-50%) scale(1.1);
+}
+
+/* Animación de espejismo solar (sutil y elegante, sin rotación plana) */
+@keyframes solarCoronaPulse {
+  0%, 100% { transform: scale(1); opacity: 0.58; }
+  50% { transform: scale(1.14); opacity: 0.92; }
+}
+@keyframes mirageRingExpand {
+  0% { transform: scale(0.88); opacity: 0.8; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+@keyframes liquidFadeUp {
+  0% { opacity: 0; transform: translateY(8px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+@keyframes eqWave {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+
+.sh-animate-view {
+  animation: liquidFadeUp 0.24s var(--spring-fluid) both;
+}
+
+.sh-eq-bar {
+  width: 2.5px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffffff, #7dd3fc);
+  transform-origin: bottom;
+  animation: eqWave 0.7s ease-in-out infinite;
+}
+.sh-eq-bar:nth-child(1) { height: 10px; }
+.sh-eq-bar:nth-child(2) { height: 13px; animation-delay: 0.15s; }
+.sh-eq-bar:nth-child(3) { height: 9px; animation-delay: 0.3s; }
+
+/* Arrastre nativo manejado 100% por data-tauri-drag-region (Tauri v2).
+ * NUNCA usar -webkit-app-region: drag en WebView2: crea ~10 subventanas Chrome_WidgetWin_0
+ * que saturan NtUserSetWindowPos/ShowWindow al animar el encabezado y congelan el hilo UI. */
+.sh-drag { user-select: none; }
+.sh-no-drag { user-select: auto; }

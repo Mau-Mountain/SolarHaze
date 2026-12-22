@@ -1,0 +1,36 @@
+# Dependencias y compilaciones
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/.cargo/config.toml
+
+# Binarios portables y librerías locales generadas
+SolarHaze.exe
+SolarHaze.update.exe
+*.AppImage
+*.deb
+*.msi
+WebView2Loader.dll
+
+# Capturas, pruebas visuales y carpetas de diseño temporales
+capturas/
+propuestas-diseno/
+*.png.bak
+
+# Datos privados, bases de datos, logs y certificados TLS
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.key
+*.crt
+*.pem
+certs/
+
+# Sistema operativo e IDE
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

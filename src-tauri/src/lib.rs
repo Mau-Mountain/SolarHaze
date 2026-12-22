@@ -1,0 +1,1109 @@
+mod db;
+mod discord_rpc;
+mod downloader;
+mod logger;
+mod lyrics;
+mod mdns;
+mod mobile_html;
+mod mobile_server;
+mod models;
+mod scanner;
+mod single_instance;
+mod spotify;
+mod stream_proxy;
+mod taskbar_controls;
+mod tls_cert;
+mod updater;
+mod youtube;
+
+use crate::db::Database;
+use crate::discord_rpc::DiscordRpcController;
+use crate::logger::{DiagLogger, LogEntry};
+use crate::mobile_server::MobileServerController;
+use crate::models::{
+    AppUpdateInfo, ArtistProfile, DiscordPlaybackPayload, DiscordRpcConfig, DiscordRpcStatus,
+    DiscoverWeeklyResponse, FolderInfo, LyricsLine, LyricsResponse, MobileDesktopState,
+    MobileServerStatus, SearchBundle, StreamResolution, SystemMetrics, Track,
+    TranslatedLyricsResponse, UserPreferences,
+};
+use crate::stream_proxy::ProxyState;
+use crate::youtube::YouTubeEngine;
+use reqwest::Client;
+use std::sync::Arc;
+use tauri::{Manager, State};
+
+pub struct AppState {
+    pub db: Arc<Database>,
+    pub yt: YouTubeEngine,
+    pub proxy: ProxyState,
+    pub proxy_port: u16,
+    pub logger: Arc<DiagLogger>,
+    pub mobile: Arc<MobileServerController>,
+    pub discord: Arc<DiscordRpcController>,
+    _instance_guard: single_instance::SingleInstanceGuard,
+}
+
+#[tauri::command]
+async fn get_folders(state: State<'_, AppState>) -> Result<Vec<FolderInfo>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.list_folders())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn pick_and_scan_folder(state: State<'_, AppState>) -> Result<Option<(FolderInfo, usize)>, String> {
+    let picked = tokio::task::spawn_blocking(|| rfd::FileDialog::new().pick_folder())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let path_str = path.to_string_lossy().to_string();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Música")
+        .to_string();
+
+    let fid = state.db.add_folder(&path_str, &name)?;
+    let db = state.db.clone();
+    let port = state.proxy_port;
+    let p_clone = path_str.clone();
+    let count = tokio::task::spawn_blocking(move || scanner::scan_folder(&db, fid, &p_clone, port))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    Ok(Some((
+        FolderInfo {
+            id: fid,
+            path: path_str,
+            name,
+            track_count: count as i64,
+            sample_cover: None,
+        },
+        count,
+    )))
+}
+
+#[tauri::command]
+async fn rescan_all_folders(state: State<'_, AppState>) -> Result<usize, String> {
+    let folders = state.db.list_folders()?;
+    let db = state.db.clone();
+    let port = state.proxy_port;
+    tokio::task::spawn_blocking(move || {
+        let mut total = 0usize;
+        for f in folders {
+            if let Ok(c) = scanner::scan_folder(&db, f.id, &f.path, port) {
+                total += c;
+            }
+        }
+        total
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_local_tracks(state: State<'_, AppState>, folder_id: Option<i64>) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.list_local_tracks(folder_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_favorites(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.list_favorites())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn toggle_favorite(state: State<'_, AppState>, track: Track) -> Result<bool, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.toggle_favorite(&track))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_history(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.list_history())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_top_tracks(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.list_top_tracks())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_downloads(state: State<'_, AppState>) -> Result<Vec<Track>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.list_downloads())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn record_play(state: State<'_, AppState>, track: Track) -> Result<(), String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.record_play(&track))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn search_hybrid(state: State<'_, AppState>, query: String) -> Result<SearchBundle, String> {
+    let local_tracks = state.db.search_local_tracks(&query).unwrap_or_default();
+    let (online_tracks, online_artists, online_albums) = match state.yt.search_music(&query).await {
+        Ok(res) => res,
+        Err(e) => {
+            state.logger.error("search", &format!("Fallo búsqueda online \"{query}\""), Some(e));
+            (vec![], vec![], vec![])
+        }
+    };
+    Ok(SearchBundle {
+        local_tracks,
+        online_tracks,
+        online_artists,
+        online_albums,
+    })
+}
+
+#[tauri::command]
+async fn resolve_track_stream(
+    state: State<'_, AppState>,
+    track: Track,
+    force_fresh: bool,
+) -> Result<StreamResolution, String> {
+    match state
+        .yt
+        .resolve_stream(&state.db, &state.proxy, state.proxy_port, &track, force_fresh)
+        .await
+    {
+        Ok(res) => {
+            if res.method.contains("rescue") {
+                state.logger.warn(
+                    "stream",
+                    &format!(
+                        "Auto-rescate exitoso para \"{}\" - {} -> {} ({} ms)",
+                        track.title,
+                        track.artist,
+                        res.video_id.as_deref().unwrap_or("?"),
+                        res.elapsed_ms
+                    ),
+                    Some(format!("Método: {}", res.method)),
+                );
+            } else if res.method.contains("yt-dlp") {
+                state.logger.warn(
+                    "stream",
+                    &format!(
+                        "Respaldo lento yt-dlp usado en \"{}\" - {} ({} ms)",
+                        track.title, track.artist, res.elapsed_ms
+                    ),
+                    Some(format!("Método: {}", res.method)),
+                );
+            } else {
+                state.logger.info(
+                    "stream",
+                    &format!(
+                        "\"{}\" - {} -> {} ({} ms)",
+                        track.title, track.artist, res.method, res.elapsed_ms
+                    ),
+                );
+            }
+            Ok(res)
+        }
+        Err(e) => {
+            state.logger.error(
+                "stream",
+                &format!("No se pudo reproducir \"{}\" - {}", track.title, track.artist),
+                Some(e.clone()),
+            );
+            Err(e)
+        }
+    }
+}
+
+/// Pre-calentamiento ligero en segundo plano (SOLO vía rápida Rust, nunca lanza yt-dlp.exe)
+#[tauri::command]
+async fn prefetch_tracks(state: State<'_, AppState>, tracks: Vec<Track>) -> Result<(), String> {
+    for track in tracks.into_iter().take(1) {
+        if !track.is_online {
+            continue;
+        }
+        let db = state.db.clone();
+        let yt = state.yt.clone();
+        let proxy = state.proxy.clone();
+        let port = state.proxy_port;
+        tokio::spawn(async move {
+            yt.prefetch_fast(&db, &proxy, port, &track).await;
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_track_sources(
+    state: State<'_, AppState>,
+    track: Track,
+) -> Result<Vec<Track>, String> {
+    state.yt.search_alternative_sources(&track).await
+}
+
+#[tauri::command]
+async fn set_track_source(
+    state: State<'_, AppState>,
+    track: Track,
+    chosen: Track,
+) -> Result<(), String> {
+    let vid = chosen
+        .video_id
+        .clone()
+        .unwrap_or_else(|| chosen.id.clone());
+    if vid.trim().is_empty() {
+        return Err("La fuente elegida no tiene ID de video válido".into());
+    }
+    let src_label = chosen
+        .source
+        .clone()
+        .unwrap_or_else(|| "YouTube Music".into());
+    let db = state.db.clone();
+    let track_clone = track.clone();
+    let title = chosen.title.clone();
+    let artist = chosen.artist.clone();
+    let vid_clone = vid.clone();
+    tokio::task::spawn_blocking(move || {
+        db.save_manual_video_override(&track_clone, &vid_clone, &title, &artist, &src_label);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    state.yt.invalidate_ram_cache_for_track(&track);
+    state.logger.info(
+        "stream",
+        &format!(
+            "Fuente manual guardada para \"{}\" - {} -> {} (\"{}\")",
+            track.title, track.artist, vid, chosen.title
+        ),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+async fn reset_track_source(state: State<'_, AppState>, track: Track) -> Result<(), String> {
+    let db = state.db.clone();
+    let track_clone = track.clone();
+    tokio::task::spawn_blocking(move || {
+        db.delete_track_cache_entries(&track_clone);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    state.yt.invalidate_ram_cache_for_track(&track);
+    state.logger.info(
+        "stream",
+        &format!("Caché de fuente reiniciado para \"{}\" - {}", track.title, track.artist),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+async fn clear_resolved_cache(state: State<'_, AppState>) -> Result<usize, String> {
+    let db = state.db.clone();
+    let cleared = tokio::task::spawn_blocking(move || db.clear_auto_resolved_cache())
+        .await
+        .map_err(|e| e.to_string())?;
+    state.yt.clear_ram_cache();
+    state.logger.info(
+        "db",
+        &format!("Caché de coincidencias YouTube limpiado ({cleared} entradas)"),
+    );
+    Ok(cleared)
+}
+
+#[tauri::command]
+async fn get_discover_weekly(
+    state: State<'_, AppState>,
+    custom_url: Option<String>,
+) -> Result<DiscoverWeeklyResponse, String> {
+    let effective_url = custom_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            state
+                .db
+                .get_setting("discover_playlist_url")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+    match spotify::fetch_discover_weekly(&state.yt.client, effective_url.as_deref()).await {
+        Ok(res) => {
+            state.mobile.set_discover_cache(res.tracks.clone());
+            state.logger.info(
+                "discover",
+                &format!("Playlist de Spotify cargada ({} temas)", res.tracks.len()),
+            );
+            Ok(res)
+        }
+        Err(e) => {
+            state.logger.error("discover", "Error cargando playlist de Spotify", Some(e.clone()));
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_user_preferences(state: State<'_, AppState>) -> Result<UserPreferences, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_user_preferences())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_user_preferences(
+    state: State<'_, AppState>,
+    discover_playlist_url: String,
+    youtube_region: String,
+    lyrics_lang: String,
+) -> Result<UserPreferences, String> {
+    let db = state.db.clone();
+    let prefs = tokio::task::spawn_blocking(move || {
+        db.save_user_preferences(&discover_playlist_url, &youtube_region, &lyrics_lang)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    state.yt.set_region(&prefs.youtube_region);
+    state.logger.info(
+        "settings",
+        &format!(
+            "Preferencias actualizadas (región: {}, letras: {}, playlist: {})",
+            prefs.youtube_region,
+            prefs.lyrics_lang,
+            if prefs.discover_playlist_url.is_empty() {
+                "sin definir"
+            } else {
+                "configurada"
+            }
+        ),
+    );
+    Ok(prefs)
+}
+
+#[tauri::command]
+async fn check_for_updates(state: State<'_, AppState>) -> Result<AppUpdateInfo, String> {
+    match updater::check_for_updates(&state.yt.client).await {
+        Ok(info) => {
+            if info.update_available {
+                state.logger.info(
+                    "updater",
+                    &format!(
+                        "Nueva versión disponible: v{} (actual v{})",
+                        info.latest_version, info.current_version
+                    ),
+                );
+            }
+            Ok(info)
+        }
+        Err(e) => {
+            state.logger.warn("updater", "No se pudo consultar actualizaciones", Some(e.clone()));
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn install_app_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    match updater::install_app_update(&app, &state.yt.client, &state.logger).await {
+        Ok(msg) => Ok(msg),
+        Err(e) => {
+            state.logger.error("updater", "Error instalando actualización", Some(e.clone()));
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_artist_profile(
+    state: State<'_, AppState>,
+    artist_name: String,
+) -> Result<ArtistProfile, String> {
+    match spotify::fetch_artist_profile(&state.yt, &state.db, &artist_name).await {
+        Ok(prof) => {
+            if prof.songs.is_empty() {
+                state.logger.warn(
+                    "artist",
+                    &format!("Perfil de \"{artist_name}\" devolvió 0 canciones"),
+                    None,
+                );
+            } else {
+                state.logger.info(
+                    "artist",
+                    &format!("Perfil \"{}\" cargado ({} canciones)", prof.name, prof.songs.len()),
+                );
+            }
+            Ok(prof)
+        }
+        Err(e) => {
+            state.logger.error(
+                "artist",
+                &format!("Error cargando artista \"{artist_name}\""),
+                Some(e.clone()),
+            );
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_lyrics(
+    state: State<'_, AppState>,
+    title: String,
+    artist: String,
+    duration_seconds: f64,
+) -> Result<LyricsResponse, String> {
+    lyrics::fetch_lyrics(&state.yt.client, &title, &artist, duration_seconds).await
+}
+
+#[tauri::command]
+async fn translate_lyrics(
+    state: State<'_, AppState>,
+    track_key: String,
+    lines: Vec<LyricsLine>,
+    target_lang: Option<String>,
+) -> Result<TranslatedLyricsResponse, String> {
+    let lang = target_lang.unwrap_or_else(|| "es".into());
+    lyrics::translate_and_romanize_lyrics(&state.yt.client, &state.db, &track_key, &lines, &lang)
+        .await
+}
+
+#[tauri::command]
+async fn start_mobile_server(state: State<'_, AppState>) -> Result<MobileServerStatus, String> {
+    state.mobile.start().await
+}
+
+#[tauri::command]
+async fn stop_mobile_server(state: State<'_, AppState>) -> Result<MobileServerStatus, String> {
+    Ok(state.mobile.stop())
+}
+
+#[tauri::command]
+async fn get_mobile_status(state: State<'_, AppState>) -> Result<MobileServerStatus, String> {
+    Ok(state.mobile.status())
+}
+
+#[tauri::command]
+async fn push_mobile_state(state: State<'_, AppState>, desktop_state: MobileDesktopState) -> Result<(), String> {
+    state.mobile.push_desktop_state(desktop_state);
+    Ok(())
+}
+
+#[tauri::command]
+async fn download_track(state: State<'_, AppState>, track: Track) -> Result<String, String> {
+    match downloader::download_track_offline(&state.db, &state.yt, &state.proxy, state.proxy_port, &track).await {
+        Ok(p) => {
+            state.logger.info("download", &format!("Descargada \"{}\" en {p}", track.title));
+            Ok(p)
+        }
+        Err(e) => {
+            state.logger.error("download", &format!("Fallo descarga de \"{}\"", track.title), Some(e.clone()));
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_error_logs(state: State<'_, AppState>) -> Result<Vec<LogEntry>, String> {
+    Ok(state.logger.list())
+}
+
+#[tauri::command]
+async fn clear_error_logs(state: State<'_, AppState>) -> Result<(), String> {
+    state.logger.clear();
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_log_file_path(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.logger.log_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn log_frontend_event(
+    state: State<'_, AppState>,
+    level: String,
+    module: String,
+    message: String,
+    details: Option<String>,
+) -> Result<(), String> {
+    state.logger.log(&level, &module, &message, details);
+    Ok(())
+}
+
+#[tauri::command]
+async fn import_aura_favorites(state: State<'_, AppState>) -> Result<usize, String> {
+    let db = state.db.clone();
+    let count = tokio::task::spawn_blocking(move || db.import_aura_favorites_readonly())
+        .await
+        .map_err(|e| e.to_string())??;
+    state.logger.info(
+        "db",
+        &format!("Importados {count} favoritos desde Aura Player (solo lectura)"),
+    );
+    Ok(count)
+}
+
+#[tauri::command]
+async fn get_discord_status(state: State<'_, AppState>) -> Result<DiscordRpcStatus, String> {
+    Ok(state.discord.get_status())
+}
+
+#[tauri::command]
+async fn update_discord_config(
+    state: State<'_, AppState>,
+    config: DiscordRpcConfig,
+) -> Result<DiscordRpcStatus, String> {
+    let discord = state.discord.clone();
+    tokio::task::spawn_blocking(move || discord.update_config(config))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_discord_presence(
+    state: State<'_, AppState>,
+    payload: DiscordPlaybackPayload,
+) -> Result<(), String> {
+    state.discord.update_playback(payload);
+    Ok(())
+}
+
+#[tauri::command]
+async fn reconnect_discord(state: State<'_, AppState>) -> Result<DiscordRpcStatus, String> {
+    state.discord.reconnect();
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    Ok(state.discord.get_status())
+}
+
+#[tauri::command]
+async fn update_taskbar_controls(
+    app: tauri::AppHandle,
+    is_playing: bool,
+    is_favorite: bool,
+    has_track: bool,
+) -> Result<(), String> {
+    taskbar_controls::update_taskbar_state(&app, is_playing, is_favorite, has_track);
+    Ok(())
+}
+
+#[tauri::command]
+async fn minimize_window_clean(app: tauri::AppHandle) -> Result<(), String> {
+    taskbar_controls::minimize_window_clean(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_system_metrics(state: State<'_, AppState>) -> Result<SystemMetrics, String> {
+    let db = state.db.clone();
+    let (local_tracks, downloaded_tracks, cached_video_ids) =
+        tokio::task::spawn_blocking(move || db.counts())
+            .await
+            .unwrap_or((0, 0, 0));
+    Ok(SystemMetrics {
+        proxy_port: state.proxy_port,
+        cached_streams: state.yt.cached_count(),
+        cached_video_ids,
+        local_tracks,
+        downloaded_tracks,
+        ytdlp_ready: state.yt.find_ytdlp_binary().is_some(),
+    })
+}
+
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("URL inválida".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // Instancia única nativa: si SolarHaze ya está abierto, desminimiza/trae al frente la ventana activa y sale en <2 ms
+    let Some(instance_guard) = single_instance::acquire_or_focus_existing() else {
+        return;
+    };
+
+    let db = Arc::new(Database::open().expect("No se pudo abrir la base de datos de SolarHaze"));
+    let client = Client::builder()
+        .pool_max_idle_per_host(8)
+        .tcp_keepalive(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .expect("Error creando cliente HTTP");
+
+    let rt = tokio::runtime::Runtime::new().expect("Tokio runtime error");
+    let (proxy_port, proxy) = rt
+        .block_on(async {
+            let proxy_client = Client::builder()
+                .pool_max_idle_per_host(8)
+                .tcp_keepalive(Some(std::time::Duration::from_secs(30)))
+                .build()
+                .expect("Error creando cliente HTTP proxy");
+            stream_proxy::start_local_audio_server(db.covers_dir.clone(), proxy_client).await
+        })
+        .expect("No se pudo iniciar servidor local de audio");
+    db.set_proxy_port(proxy_port);
+
+    // Mantener el runtime de Axum vivo en un hilo dedicado ligero
+    std::thread::spawn(move || {
+        rt.block_on(std::future::pending::<()>());
+    });
+
+    let discord_http = client.clone();
+    let yt = YouTubeEngine::new(client);
+    let init_prefs = db.get_user_preferences();
+    yt.set_region(&init_prefs.youtube_region);
+    let yt_warm = yt.clone();
+
+    // Escaneo inicial ligero en segundo plano si se importaron carpetas de Aura Player y aún no hay pistas locales
+    let (local_cnt, _, _) = db.counts();
+    if local_cnt == 0 {
+        let db_bg = db.clone();
+        std::thread::spawn(move || {
+            if let Ok(folders) = db_bg.list_folders() {
+                for f in folders {
+                    let _ = scanner::scan_folder(&db_bg, f.id, &f.path, proxy_port);
+                }
+            }
+        });
+    }
+
+    let logger = Arc::new(DiagLogger::new(&db.data_dir));
+    // Registrar cualquier panic interno en el archivo de diagnóstico antes de salir
+    let panic_logger = logger.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "desconocido".into());
+        panic_logger.error("panic", &format!("Panic interno en {loc}"), Some(info.to_string()));
+    }));
+    let mobile = Arc::new(MobileServerController::new(
+        db.clone(),
+        yt.clone(),
+        proxy.clone(),
+        proxy_port,
+        logger.clone(),
+    ));
+    let discord = Arc::new(DiscordRpcController::new(
+        db.clone(),
+        discord_http,
+        logger.clone(),
+    ));
+    let app_state = AppState {
+        db,
+        yt,
+        proxy,
+        proxy_port,
+        logger,
+        mobile,
+        discord,
+        _instance_guard: instance_guard,
+    };
+
+    let app = tauri::Builder::default()
+        .manage(app_state)
+        .setup(move |app| {
+            let state = app.state::<AppState>();
+            let mob = state.mobile.clone();
+            let log_tb = state.logger.clone();
+            mob.set_app_handle(app.handle().clone());
+            single_instance::start_wake_listener(&state._instance_guard, app.handle().clone());
+            taskbar_controls::init_taskbar_controls(app.handle().clone(), log_tb);
+            tauri::async_runtime::spawn(async move {
+                yt_warm.warm_visitor_id().await;
+            });
+            if mob.should_auto_start() {
+                tauri::async_runtime::spawn(async move {
+                    let _ = mob.start().await;
+                });
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_folders,
+            pick_and_scan_folder,
+            rescan_all_folders,
+            get_local_tracks,
+            get_favorites,
+            toggle_favorite,
+            get_history,
+            get_top_tracks,
+            get_downloads,
+            record_play,
+            search_hybrid,
+            resolve_track_stream,
+            prefetch_tracks,
+            search_track_sources,
+            set_track_source,
+            reset_track_source,
+            clear_resolved_cache,
+            get_discover_weekly,
+            get_user_preferences,
+            update_user_preferences,
+            check_for_updates,
+            install_app_update,
+            get_artist_profile,
+            get_lyrics,
+            translate_lyrics,
+            start_mobile_server,
+            stop_mobile_server,
+            get_mobile_status,
+            push_mobile_state,
+            get_discord_status,
+            update_discord_config,
+            update_discord_presence,
+            reconnect_discord,
+            update_taskbar_controls,
+            minimize_window_clean,
+            download_track,
+            get_system_metrics,
+            open_external_url,
+            get_error_logs,
+            clear_error_logs,
+            get_log_file_path,
+            log_frontend_event,
+            import_aura_favorites,
+        ])
+        .build(tauri::generate_context!())
+        .expect("Error inicializando SolarHaze");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<AppState>() {
+                state.discord.shutdown_blocking();
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn benchmark_solarhaze_engine() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let db = Arc::new(Database::open().expect("db"));
+            let client = Client::builder().build().unwrap();
+            let (port, proxy) = stream_proxy::start_local_audio_server(db.covers_dir.clone(), client.clone())
+                .await
+                .expect("proxy");
+            let yt = YouTubeEngine::new(client.clone());
+
+            // 1. Discover Weekly (vacío por defecto sin URL personal codificada)
+            let t0 = Instant::now();
+            let dw = spotify::fetch_discover_weekly(&client, None).await;
+            assert!(dw.as_ref().map(|d| d.tracks.is_empty()).unwrap_or(false));
+            println!("[BENCH] Discover Weekly (empty default): {:?} ({} ms)", dw.as_ref().map(|d| d.tracks.len()), t0.elapsed().as_millis());
+
+            // 2. Hybrid Search ("TV Girl")
+            let t1 = Instant::now();
+            let (songs, artists, albums) = yt.search_music("TV Girl").await.unwrap_or_default();
+            println!("[BENCH] YTM Search 'TV Girl': {} songs, {} artists, {} albums ({} ms)", songs.len(), artists.len(), albums.len(), t1.elapsed().as_millis());
+
+            // 3. Stream Resolution cold + warm ("Wrestle with the id" - "SugarVision")
+            let test_track = Track {
+                id: "bench_wrestle".into(),
+                title: "Wrestle with the id".into(),
+                artist: "SugarVision".into(),
+                album: "Descubrimiento Semanal".into(),
+                duration_seconds: 145.0,
+                cover: None,
+                file_path: None,
+                folder_id: None,
+                is_online: true,
+                is_spotify: true,
+                is_download: false,
+                video_id: None,
+                source: Some("Spotify".into()),
+                format: Some("STREAM".into()),
+                play_count: 0,
+                added_at: None,
+            };
+            let t2 = Instant::now();
+            let cold = yt.resolve_stream(&db, &proxy, port, &test_track, true).await;
+            println!("[BENCH] Cold Stream 'Wrestle with the id': {:?} (wall {} ms)", cold.as_ref().map(|r| (&r.method, r.elapsed_ms, &r.video_id)), t2.elapsed().as_millis());
+
+            let t3 = Instant::now();
+            let warm = yt.resolve_stream(&db, &proxy, port, &test_track, false).await;
+            println!("[BENCH] Warm RAM Stream 'Wrestle with the id': {:?} (wall {} ms)", warm.as_ref().map(|r| (&r.method, r.elapsed_ms)), t3.elapsed().as_millis());
+
+            // Verify actual audio bytes stream cleanly from our local Axum proxy
+            if let Ok(ref res) = warm {
+                let resp = client.get(&res.audio_url).header("Range", "bytes=0-1023").send().await;
+                println!("[BENCH] Axum Proxy Range Test: {:?}", resp.as_ref().map(|r| (r.status(), r.headers().get("content-type").cloned())));
+                assert!(resp.is_ok() && (resp.as_ref().unwrap().status().is_success() || resp.as_ref().unwrap().status().as_u16() == 206));
+            }
+
+            // 4. Artist Profile ("TV Girl")
+            let t4 = Instant::now();
+            let prof = spotify::fetch_artist_profile(&yt, &db, "TV Girl").await;
+            println!("[BENCH] Artist Profile 'TV Girl': {:?} ({} ms)", prof.as_ref().map(|p| (&p.name, p.songs.len(), p.banner.is_some(), p.bio.is_some())), t4.elapsed().as_millis());
+
+            // 5. Synced Lyrics ("Lovers Rock" - "TV Girl")
+            let t5 = Instant::now();
+            let lyr = lyrics::fetch_lyrics(&client, "Lovers Rock", "TV Girl", 213.0).await;
+            println!("[BENCH] Lyrics 'Lovers Rock': {:?} ({} ms)", lyr.as_ref().map(|l| (l.synced, l.lines.len(), &l.source)), t5.elapsed().as_millis());
+
+            // 6. Local DB & Aura Readonly Import Check
+            let folders = db.list_folders().unwrap_or_default();
+            println!("[BENCH] Folders imported (read-only from Aura): {:?}", folders.iter().map(|f| (&f.name, f.track_count)).collect::<Vec<_>>());
+        });
+    }
+
+    fn make_mock_cand(id: &str, title: &str, artist: &str, dur: f64, source: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: source.into(),
+            duration_seconds: dur,
+            cover: None,
+            file_path: None,
+            folder_id: None,
+            is_online: true,
+            is_spotify: false,
+            is_download: false,
+            video_id: Some(id.into()),
+            source: Some(source.into()),
+            format: Some("STREAM".into()),
+            play_count: 0,
+            added_at: None,
+        }
+    }
+
+    #[test]
+    fn test_canonical_keys_and_scoring_guards() {
+        // 1. Misma canción con formato Spotify vs YouTube Music debe dar la misma clave canónica
+        assert_eq!(
+            db::canonical_track_key("XTC", "That's Really Super, Supergirl (Remastered 2001)"),
+            db::canonical_track_key("XTC", "That's Really Super, Supergirl - Remastered 2001")
+        );
+        assert_eq!(
+            db::canonical_track_key("Operation Ivy", "Yellin' in My Ear - 2007 Remaster"),
+            db::canonical_track_key("Operation Ivy", "Yellin' In My Ear (2007 Remaster)")
+        );
+        assert_eq!(
+            db::canonical_track_key("Mushi-P, Hatsune Miku", "ひとりぼっちクラブ (feat. 初音ミク)"),
+            db::canonical_track_key("Mushi-P", "ひとりぼっちクラブ (con 初音ミク)")
+        );
+        // Variantes musicales reales (Live, Demo) NO se colapsan con la versión de estudio
+        assert_ne!(
+            db::canonical_track_key("Operation Ivy", "Yellin' In My Ear (2007 Remaster)"),
+            db::canonical_track_key("Operation Ivy", "Yellin' In My Ear (Live)")
+        );
+
+        // 2. El bass cover de XTC debe ser descartado (-1000) mientras la pista oficial gana alto
+        let xtc_official = make_mock_cand(
+            "4HT7v-orQLw",
+            "That's Really Super, Supergirl (Remastered 2001)",
+            "XTC",
+            201.0,
+            "YouTube Music",
+        );
+        let xtc_bass_cover = make_mock_cand(
+            "wIA0_kiFJkE",
+            "XTC bass cover - That's Really Super, Supergirl",
+            "tigerlight430",
+            202.0,
+            "YouTube Video",
+        );
+        assert!(youtube::score_candidate(&xtc_bass_cover, "That's Really Super, Supergirl - Remastered 2001", "XTC", 201.0, 0) < 0);
+        assert!(youtube::score_candidate(&xtc_official, "That's Really Super, Supergirl - Remastered 2001", "XTC", 201.0, 0) >= 400);
+
+        // 3. "Your Cover's Blown" NO debe rechazarse por contener "cover" en el título original
+        let belle = make_mock_cand("gk49dYjfY-M", "Your Cover's Blown", "Belle and Sebastian", 360.0, "YouTube Music");
+        assert!(youtube::score_candidate(&belle, "Your Cover's Blown", "Belle and Sebastian", 360.0, 0) >= 350);
+
+        // 4. Sped up y slowed espaciado deben ser descartados
+        let sped = make_mock_cand("CI6HheNfHeg", "TV Girl - lovers rock (sped up)", "m a r u?", 195.0, "YouTube Video");
+        let slowed_spaced = make_mock_cand("flqEat-KR1U", "TV Girl - Lovers Rock ( s l o w e d + r e v e r b )", "yeuric", 243.0, "YouTube Video");
+        assert!(youtube::score_candidate(&sped, "Lovers Rock", "TV Girl", 214.0, 0) < 0);
+        assert!(youtube::score_candidate(&slowed_spaced, "Lovers Rock", "TV Girl", 214.0, 0) < 0);
+
+        // 5. Otra canción completamente distinta del mismo artista DEBE ser descartada
+        let wrong_song = make_mock_cand("XjrZizaIz9E", "peach (demo)", "Pacific Purgatory", 180.0, "YouTube Music");
+        assert!(youtube::score_candidate(&wrong_song, "Attagirrrl", "Pacific Purgatory, kikiromi", 327.0, 0) < 0);
+
+        // 6. Auto-curación de caché envenenado
+        assert!(!youtube::is_cached_match_sane(
+            "XTC bass cover - That's Really Super, Supergirl",
+            "tigerlight430",
+            "That's Really Super, Supergirl - Remastered 2001",
+            "XTC"
+        ));
+        assert!(!youtube::is_cached_match_sane(
+            "TV Girl - lovers rock (sped up)",
+            "m a r u?",
+            "Lovers Rock",
+            "TV Girl"
+        ));
+        assert!(!youtube::is_cached_match_sane(
+            "Operation Ivy- The Crowd",
+            "Alec Phillips",
+            "Yellin' in My Ear - 2007 Remaster",
+            "Operation Ivy"
+        ));
+        assert!(youtube::is_cached_match_sane(
+            "That's Really Super, Supergirl (Remastered 2001)",
+            "XTC",
+            "That's Really Super, Supergirl - Remastered 2001",
+            "XTC"
+        ));
+
+        // 7. Deduplicación de Historial, Favoritos unificados y Override Manual en SQLite
+        let mem_db = Database::open_in_memory().expect("mem db");
+        let ytm_xtc = make_mock_cand(
+            "4HT7v-orQLw",
+            "That's Really Super, Supergirl (Remastered 2001)",
+            "XTC",
+            201.0,
+            "YouTube Music",
+        );
+        let mut ytm_xtc = ytm_xtc;
+        ytm_xtc.album = "Skylarking".into();
+
+        let sp_xtc = Track {
+            id: "spotify_1QSe34AvBgTBTpRK3RLpQe".into(),
+            title: "That's Really Super, Supergirl - Remastered 2001".into(),
+            artist: "XTC".into(),
+            album: "Descubrimiento Semanal".into(),
+            duration_seconds: 201.0,
+            cover: None,
+            file_path: None,
+            folder_id: None,
+            is_online: true,
+            is_spotify: true,
+            is_download: false,
+            video_id: None,
+            source: Some("Spotify".into()),
+            format: Some("STREAM".into()),
+            play_count: 0,
+            added_at: None,
+        };
+
+        mem_db.record_play(&ytm_xtc).unwrap();
+        mem_db.record_play(&sp_xtc).unwrap();
+        let hist = mem_db.list_history().unwrap();
+        assert_eq!(hist.len(), 1, "Debe fusionar las 2 versiones equivalentes en 1 sola entrada de Historial");
+        assert_eq!(hist[0].album, "Skylarking");
+        assert_eq!(hist[0].video_id.as_deref(), Some("4HT7v-orQLw"));
+
+        // Favorito agregado como YTM y quitado desde la versión Spotify -> se unifican!
+        assert!(mem_db.toggle_favorite(&ytm_xtc).unwrap());
+        assert_eq!(mem_db.list_favorites().unwrap().len(), 1);
+        assert!(!mem_db.toggle_favorite(&sp_xtc).unwrap());
+        assert_eq!(mem_db.list_favorites().unwrap().len(), 0);
+
+        // Override manual sobrevive a limpieza del caché automático
+        mem_db.save_manual_video_override(&sp_xtc, "4HT7v-orQLw", "That's Really Super, Supergirl (Remastered 2001)", "XTC", "YouTube Music");
+        mem_db.clear_auto_resolved_cache();
+        assert_eq!(
+            mem_db.get_manual_video_override(&sp_xtc).map(|v| v.0).as_deref(),
+            Some("4HT7v-orQLw")
+        );
+    }
+
+    #[test]
+    fn test_live_ytm_resolution_for_14_cases() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let db = Database::open_in_memory().expect("db");
+            let client = Client::builder().build().unwrap();
+            let yt = YouTubeEngine::new(client);
+
+            let cases = [
+                ("XTC", "That's Really Super, Supergirl - Remastered 2001", 201.0, Some("4HT7v-orQLw")),
+                ("TV Girl", "Lovers Rock", 214.0, Some("j_sG_Juncn8")),
+                ("TV Girl", "Louise", 195.0, Some("qMwRRV_mFQE")),
+                ("Jordana", "Better in the Dark", 156.0, Some("pqZOj9O8bxc")),
+                ("Pacific Purgatory, kikiromi", "Attagirrrl", 327.0, Some("nmw2Aul93Rw")),
+                ("Smoking Popes", "I Know You Love Me", 196.0, Some("XKmYOTfmykQ")),
+                ("Pinhead Gunpowder", "Losers of the Year", 165.0, Some("1j5UHfRQrkI")),
+                ("Operation Ivy", "Yellin' in My Ear - 2007 Remaster", 94.0, Some("G1KYVJxSUyQ")),
+                ("Mega Mango", "Something in the Air", 147.0, Some("gRiFLf2Xw5M")),
+                ("The Rat Utopia Experiment", "Creature Comfort", 249.0, Some("l0-KnE8q-cA")),
+                ("The Rentals", "The Love I'm Searching For", 216.0, Some("YhP3WWqufxQ")),
+                ("doefriends", "How to Feel Alive", 178.0, Some("ql2OxmMjtjU")),
+                ("Mushi-P, Hatsune Miku", "ひとりぼっちクラブ (feat. 初音ミク)", 222.0, Some("W0QD3_2VUlE")),
+                ("osokiro, lamefucc", "Cartoon Wound", 135.0, Some("tPlF1aMspug")),
+            ];
+
+            for (artist, title, dur, expected_vid) in cases {
+                let tr = Track {
+                    id: format!("spotify_test_{}", db::normalize_key(artist, title)),
+                    title: title.into(),
+                    artist: artist.into(),
+                    album: "Descubrimiento Semanal".into(),
+                    duration_seconds: dur,
+                    cover: None,
+                    file_path: None,
+                    folder_id: None,
+                    is_online: true,
+                    is_spotify: true,
+                    is_download: false,
+                    video_id: None,
+                    source: Some("Spotify".into()),
+                    format: Some("STREAM".into()),
+                    play_count: 0,
+                    added_at: None,
+                };
+                let res = yt.resolve_video_id(&db, &tr, true).await;
+                println!("[RESOLVE TEST] {artist} - {title} => {:?}", res);
+                let (vid, rtitle, rartist, rsrc) = res.expect("should resolve");
+                if let Some(exp) = expected_vid {
+                    assert_eq!(
+                        vid, exp,
+                        "Expected {exp} for {artist} - {title}, got {vid} ({rtitle} / {rartist} / {rsrc})"
+                    );
+                }
+            }
+        });
+    }
+}

@@ -1,0 +1,1374 @@
+use crate::db::Database;
+use crate::downloader;
+use crate::logger::DiagLogger;
+use crate::lyrics;
+use crate::mdns::{self, MDNS_HOSTNAME};
+use crate::mobile_html::MOBILE_CLIENT_HTML;
+use crate::models::{MobileDesktopState, MobileServerStatus, Track};
+use crate::spotify;
+use crate::stream_proxy::ProxyState;
+use crate::tls_cert;
+use crate::youtube::YouTubeEngine;
+use axum::{
+    body::Body,
+    extract::{Path as AxumPath, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html, IntoResponse, Response,
+    },
+    routing::{get, post},
+    Json, Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use futures_util::stream::{self, Stream};
+use reqwest::Client;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::convert::Infallible;
+use std::net::{SocketAddr, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use tauri::{AppHandle, Emitter};
+use tokio::fs::File;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, oneshot};
+use tokio_rustls::TlsAcceptor;
+use tower_http::cors::{Any, CorsLayer};
+
+const PREFERRED_PORTS: &[u16] = &[5280, 5282, 5284, 47830, 0];
+const PREFERRED_HTTPS_PORTS: &[u16] = &[5281, 5283, 5285, 47831, 0];
+
+struct ActiveServer {
+    port: u16,
+    https_port: u16,
+    lan_ip: String,
+    token: String,
+    mdns_active: bool,
+    https_active: bool,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    https_shutdown_tx: Option<oneshot::Sender<()>>,
+    mdns_shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
+#[derive(Clone)]
+struct MobileAppState {
+    db: Arc<Database>,
+    yt: YouTubeEngine,
+    proxy: ProxyState,
+    proxy_port: u16,
+    http_client: Client,
+    token: String,
+    lan_ip: String,
+    https_port: u16,
+    ca_cert_der: Arc<Vec<u8>>,
+    desktop_state: Arc<RwLock<MobileDesktopState>>,
+    tx: broadcast::Sender<String>,
+    connected_clients: Arc<AtomicUsize>,
+    app_handle: Arc<Mutex<Option<AppHandle>>>,
+    discover_cache: Arc<RwLock<Vec<Track>>>,
+}
+
+pub struct MobileServerController {
+    db: Arc<Database>,
+    yt: YouTubeEngine,
+    proxy: ProxyState,
+    proxy_port: u16,
+    logger: Arc<DiagLogger>,
+    desktop_state: Arc<RwLock<MobileDesktopState>>,
+    tx: broadcast::Sender<String>,
+    connected_clients: Arc<AtomicUsize>,
+    app_handle: Arc<Mutex<Option<AppHandle>>>,
+    discover_cache: Arc<RwLock<Vec<Track>>>,
+    active: Mutex<Option<ActiveServer>>,
+}
+
+impl MobileServerController {
+    pub fn new(
+        db: Arc<Database>,
+        yt: YouTubeEngine,
+        proxy: ProxyState,
+        proxy_port: u16,
+        logger: Arc<DiagLogger>,
+    ) -> Self {
+        let (tx, _) = broadcast::channel(64);
+        let initial_favs = db.list_favorite_ids();
+        let initial_state = MobileDesktopState {
+            favorite_ids: initial_favs,
+            volume: 0.5,
+            repeat_mode: "off".into(),
+            queue_index: -1,
+            ..Default::default()
+        };
+        Self {
+            db,
+            yt,
+            proxy,
+            proxy_port,
+            logger,
+            desktop_state: Arc::new(RwLock::new(initial_state)),
+            tx,
+            connected_clients: Arc::new(AtomicUsize::new(0)),
+            app_handle: Arc::new(Mutex::new(None)),
+            discover_cache: Arc::new(RwLock::new(vec![])),
+            active: Mutex::new(None),
+        }
+    }
+
+    pub fn set_app_handle(&self, handle: AppHandle) {
+        if let Ok(mut g) = self.app_handle.lock() {
+            *g = Some(handle);
+        }
+    }
+
+    pub fn set_discover_cache(&self, tracks: Vec<Track>) {
+        if let Ok(mut g) = self.discover_cache.write() {
+            *g = tracks;
+        }
+    }
+
+    fn get_or_create_token(&self) -> String {
+        if let Some(tok) = self.db.get_setting("mobile_auth_token") {
+            if tok.len() >= 8 {
+                return tok;
+            }
+        }
+        use sha2::{Digest, Sha256};
+        let seed = format!(
+            "sh_{}_{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        );
+        let mut h = Sha256::new();
+        h.update(seed.as_bytes());
+        let tok: String = h
+            .finalize()
+            .iter()
+            .take(5)
+            .map(|b| format!("{:02x}", b))
+            .collect();
+        let _ = self.db.set_setting("mobile_auth_token", &tok);
+        tok
+    }
+
+    pub fn status(&self) -> MobileServerStatus {
+        let count = self.connected_clients.load(Ordering::Relaxed);
+        if let Ok(guard) = self.active.lock() {
+            if let Some(ref srv) = *guard {
+                let mdns_display = format!("http://{MDNS_HOSTNAME}:{}", srv.port);
+                let mdns_full = format!("http://{MDNS_HOSTNAME}:{}/?t={}", srv.port, srv.token);
+                let https_host = if srv.mdns_active { MDNS_HOSTNAME } else { &srv.lan_ip };
+                let https_display = if srv.https_active {
+                    format!("https://{https_host}:{}", srv.https_port)
+                } else {
+                    String::new()
+                };
+                let https_full = if srv.https_active {
+                    format!("https://{https_host}:{}/?t={}", srv.https_port, srv.token)
+                } else {
+                    String::new()
+                };
+                let https_ip_display = if srv.https_active {
+                    format!("https://{}:{}", srv.lan_ip, srv.https_port)
+                } else {
+                    String::new()
+                };
+                let https_ip_full = if srv.https_active {
+                    format!("https://{}:{}/?t={}", srv.lan_ip, srv.https_port, srv.token)
+                } else {
+                    String::new()
+                };
+                let cert_host = if srv.mdns_active { MDNS_HOSTNAME } else { &srv.lan_ip };
+                let cert_setup = format!("http://{cert_host}:{}/seguro?t={}", srv.port, srv.token);
+                return MobileServerStatus {
+                    running: true,
+                    port: srv.port,
+                    https_port: srv.https_port,
+                    lan_ip: srv.lan_ip.clone(),
+                    url: format!("http://{}:{}/?t={}", srv.lan_ip, srv.port, srv.token),
+                    display_url: format!("http://{}:{}", srv.lan_ip, srv.port),
+                    mdns_host: MDNS_HOSTNAME.into(),
+                    mdns_url: mdns_full,
+                    mdns_display_url: mdns_display,
+                    mdns_active: srv.mdns_active,
+                    https_active: srv.https_active,
+                    https_url: https_full,
+                    https_display_url: https_display,
+                    https_ip_url: https_ip_full,
+                    https_ip_display_url: https_ip_display,
+                    cert_setup_url: cert_setup,
+                    token: srv.token.clone(),
+                    connected_clients: count,
+                };
+            }
+        }
+        let ip = detect_lan_ipv4();
+        let tok = self.get_or_create_token();
+        MobileServerStatus {
+            running: false,
+            port: 0,
+            https_port: 0,
+            lan_ip: ip,
+            url: String::new(),
+            display_url: String::new(),
+            mdns_host: MDNS_HOSTNAME.into(),
+            mdns_url: String::new(),
+            mdns_display_url: String::new(),
+            mdns_active: false,
+            https_active: false,
+            https_url: String::new(),
+            https_display_url: String::new(),
+            https_ip_url: String::new(),
+            https_ip_display_url: String::new(),
+            cert_setup_url: String::new(),
+            token: tok,
+            connected_clients: 0,
+        }
+    }
+
+    pub async fn start(&self) -> Result<MobileServerStatus, String> {
+        {
+            if let Ok(guard) = self.active.lock() {
+                if guard.is_some() {
+                    drop(guard);
+                    return Ok(self.status());
+                }
+            }
+        }
+
+        let token = self.get_or_create_token();
+        let lan_ip = detect_lan_ipv4();
+
+        let mut bound_listener: Option<TcpListener> = None;
+        for &p in PREFERRED_PORTS {
+            let addr = SocketAddr::from(([0, 0, 0, 0], p));
+            if let Ok(l) = TcpListener::bind(addr).await {
+                bound_listener = Some(l);
+                break;
+            }
+        }
+        let listener = bound_listener.ok_or_else(|| "No se pudo abrir puerto LAN para servidor móvil".to_string())?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| e.to_string())?
+            .port();
+
+        let http_client = Client::builder()
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(Some(std::time::Duration::from_secs(30)))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        // Preparar CA local + certificado TLS 1.3 para HTTPS seguro (puerto 5281)
+        let ipv4_parsed = lan_ip
+            .parse::<std::net::Ipv4Addr>()
+            .unwrap_or(std::net::Ipv4Addr::LOCALHOST);
+        let tls_bundle_opt = match tls_cert::load_or_create_tls_bundle(&self.db.data_dir, ipv4_parsed) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                self.logger.warn("mobile", "HTTPS local no pudo inicializarse; solo HTTP activo", Some(e));
+                None
+            }
+        };
+
+        let mut https_listener_opt: Option<TcpListener> = None;
+        if tls_bundle_opt.is_some() {
+            for &hp in PREFERRED_HTTPS_PORTS {
+                let addr = SocketAddr::from(([0, 0, 0, 0], hp));
+                if let Ok(l) = TcpListener::bind(addr).await {
+                    https_listener_opt = Some(l);
+                    break;
+                }
+            }
+        }
+        let https_port = https_listener_opt
+            .as_ref()
+            .and_then(|l| l.local_addr().ok())
+            .map(|a| a.port())
+            .unwrap_or(0);
+        let https_active = https_port > 0 && tls_bundle_opt.is_some();
+
+        let ca_cert_der = Arc::new(
+            tls_bundle_opt
+                .as_ref()
+                .map(|b| b.ca_cert_der.clone())
+                .unwrap_or_default(),
+        );
+
+        let state = MobileAppState {
+            db: self.db.clone(),
+            yt: self.yt.clone(),
+            proxy: self.proxy.clone(),
+            proxy_port: self.proxy_port,
+            http_client,
+            token: token.clone(),
+            lan_ip: lan_ip.clone(),
+            https_port,
+            ca_cert_der,
+            desktop_state: self.desktop_state.clone(),
+            tx: self.tx.clone(),
+            connected_clients: self.connected_clients.clone(),
+            app_handle: self.app_handle.clone(),
+            discover_cache: self.discover_cache.clone(),
+        };
+
+        let cors = CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods(Any)
+            .allow_headers(Any);
+
+        let app = Router::new()
+            .route("/", get(serve_index))
+            .route("/seguro", get(serve_cert_setup_page))
+            .route("/ca.crt", get(serve_ca_cert))
+            .route("/manifest.webmanifest", get(serve_manifest))
+            .route("/api/icon.png", get(serve_app_icon))
+            .route("/api/state", get(api_state))
+            .route("/api/events", get(api_events))
+            .route("/api/library", get(api_library))
+            .route("/api/search", get(api_search))
+            .route("/api/lyrics", get(api_lyrics))
+            .route("/api/cover", get(api_cover))
+            .route("/api/local-cover/:name", get(api_local_cover))
+            .route("/api/local-file", get(api_local_file))
+            .route("/api/audio", get(api_audio))
+            .route("/api/download", get(api_download))
+            .route("/api/command", post(api_command))
+            .route("/api/favorites/toggle", post(api_toggle_favorite))
+            .layer(cors)
+            .with_state(state);
+
+        let https_app = app.clone();
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+        });
+
+        // Lanzar servidor HTTPS nativo (TLS 1.3 con rustls + hyper-util) en paralelo
+        let https_shutdown_tx = if let (Some(h_listener), Some(bundle)) = (https_listener_opt, tls_bundle_opt) {
+            let acceptor = TlsAcceptor::from(bundle.server_config);
+            let (htx, mut hrx) = oneshot::channel::<()>();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = &mut hrx => break,
+                        accepted = h_listener.accept() => {
+                            let Ok((tcp_stream, _peer)) = accepted else { continue };
+                            let acc = acceptor.clone();
+                            let router_for_conn = https_app.clone();
+                            tokio::spawn(async move {
+                                let Ok(tls_stream) = acc.accept(tcp_stream).await else { return };
+                                let io = hyper_util::rt::TokioIo::new(tls_stream);
+                                let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                                    let router = router_for_conn.clone();
+                                    async move {
+                                        use tower::ServiceExt;
+                                        let (parts, incoming) = req.into_parts();
+                                        let axum_req = axum::http::Request::from_parts(parts, Body::new(incoming));
+                                        router.oneshot(axum_req).await
+                                    }
+                                });
+                                let _ = hyper_util::server::conn::auto::Builder::new(
+                                    hyper_util::rt::TokioExecutor::new(),
+                                )
+                                .serve_connection(io, svc)
+                                .await;
+                            });
+                        }
+                    }
+                }
+            });
+            Some(htx)
+        } else {
+            None
+        };
+
+        // Iniciar anunciador mDNS nativo para solarhaze.local
+        let (mdns_active, mdns_shutdown_tx) = match mdns::spawn_mdns_responder(ipv4_parsed, port) {
+            Ok(mtx) => (true, Some(mtx)),
+            Err(e) => {
+                self.logger.warn("mobile", "mDNS solarhaze.local no disponible; usando IP LAN directa", Some(e));
+                (false, None)
+            }
+        };
+
+        {
+            if let Ok(mut guard) = self.active.lock() {
+                *guard = Some(ActiveServer {
+                    port,
+                    https_port,
+                    lan_ip: lan_ip.clone(),
+                    token: token.clone(),
+                    mdns_active,
+                    https_active,
+                    shutdown_tx: Some(shutdown_tx),
+                    https_shutdown_tx,
+                    mdns_shutdown_tx,
+                });
+            }
+        }
+
+        let _ = self.db.set_setting("mobile_auto_start", "1");
+        self.logger.info(
+            "mobile",
+            &format!(
+                "Servidor móvil activo: http://{}:{port}{}",
+                if mdns_active { MDNS_HOSTNAME } else { &lan_ip },
+                if https_active {
+                    format!(" | https://{}:{https_port}", if mdns_active { MDNS_HOSTNAME } else { &lan_ip })
+                } else {
+                    String::new()
+                }
+            ),
+        );
+        Ok(self.status())
+    }
+
+    pub fn should_auto_start(&self) -> bool {
+        self.db.get_setting("mobile_auto_start").as_deref() == Some("1")
+    }
+
+    pub fn stop(&self) -> MobileServerStatus {
+        let _ = self.db.set_setting("mobile_auto_start", "0");
+        if let Ok(mut guard) = self.active.lock() {
+            if let Some(mut srv) = guard.take() {
+                if let Some(tx) = srv.mdns_shutdown_tx.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(tx) = srv.https_shutdown_tx.take() {
+                    let _ = tx.send(());
+                }
+                if let Some(tx) = srv.shutdown_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        self.connected_clients.store(0, Ordering::Relaxed);
+        self.logger.info("mobile", "Servidor móvil detenido");
+        self.status()
+    }
+
+    pub fn push_desktop_state(&self, mut state: MobileDesktopState) {
+        rewrite_track_for_mobile_opt(&mut state.current_track);
+        for t in &mut state.queue {
+            rewrite_track_for_mobile(t);
+        }
+        if let Ok(mut guard) = self.desktop_state.write() {
+            *guard = state.clone();
+        }
+        if let Ok(json_str) = serde_json::to_string(&state) {
+            let _ = self.tx.send(json_str);
+        }
+    }
+}
+
+fn detect_lan_ipv4() -> String {
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(local) = sock.local_addr() {
+                let ip = local.ip().to_string();
+                if !ip.starts_with("127.") && !ip.starts_with("169.254.") {
+                    return ip;
+                }
+            }
+        }
+    }
+    "127.0.0.1".into()
+}
+
+fn rewrite_track_for_mobile_opt(opt: &mut Option<Track>) {
+    if let Some(ref mut t) = opt {
+        rewrite_track_for_mobile(t);
+    }
+}
+
+fn rewrite_track_for_mobile(t: &mut Track) {
+    if let Some(ref cov) = t.cover {
+        if cov.starts_with("http://127.0.0.1:") {
+            if let Some(idx) = cov.find("/cover/") {
+                let name = &cov[idx + 7..];
+                t.cover = Some(format!("/api/local-cover/{name}"));
+            } else if let Some(idx) = cov.find("/local?p=") {
+                let tail = &cov[idx + 9..];
+                t.cover = Some(format!("/api/local-file?p={tail}"));
+            }
+        }
+    }
+}
+
+fn check_auth(headers: &HeaderMap, query_token: Option<&str>, expected: &str) -> bool {
+    if expected.is_empty() {
+        return true;
+    }
+    if let Some(qt) = query_token {
+        if qt == expected {
+            return true;
+        }
+    }
+    if let Some(ht) = headers.get("x-solar-token").and_then(|v| v.to_str().ok()) {
+        if ht == expected {
+            return true;
+        }
+    }
+    if let Some(cookie) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for part in cookie.split(';') {
+            let p = part.trim();
+            if let Some(val) = p.strip_prefix("sh_mobile_tok=") {
+                if val.trim() == expected {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[derive(Deserialize)]
+struct TokenQuery {
+    t: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: Option<String>,
+    t: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LyricsQuery {
+    title: Option<String>,
+    artist: Option<String>,
+    duration: Option<f64>,
+    translate: Option<String>,
+    t: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CoverQuery {
+    url: Option<String>,
+    t: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct LocalFileQuery {
+    p: String,
+    t: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AudioQuery {
+    id: Option<String>,
+    title: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    cover: Option<String>,
+    #[serde(rename = "videoId")]
+    video_id: Option<String>,
+    #[serde(rename = "isOnline")]
+    is_online: Option<String>,
+    duration: Option<f64>,
+    t: Option<String>,
+}
+
+async fn serve_ca_cert(State(state): State<MobileAppState>) -> impl IntoResponse {
+    if state.ca_cert_der.is_empty() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/x-x509-ca-cert")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"SolarHaze-CA.crt\"",
+        )
+        .body(Body::from((*state.ca_cert_der).clone()))
+        .unwrap()
+}
+
+/// Página móvil limpia (100 % SVG, cero emojis) para instalar el certificado CA local UNA sola vez
+/// y abrir https://solarhaze.local:5281 con candado HTTPS real y modo app a pantalla completa.
+async fn serve_cert_setup_page(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> impl IntoResponse {
+    let tok = q.t.as_deref().unwrap_or(&state.token);
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.split(':').next())
+        .filter(|h| !h.is_empty())
+        .unwrap_or(MDNS_HOSTNAME);
+    let https_target = format!(
+        "https://{host}:{}/?t={}",
+        if state.https_port > 0 { state.https_port } else { 5281 },
+        urlencoding::encode(tok)
+    );
+    let html = format!(
+        r##"<!doctype html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Activar HTTPS Seguro · SolarHaze</title>
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; min-height: 100dvh; padding: 20px 16px 32px;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif;
+    color: #f8fcff;
+    background: radial-gradient(circle at 20% 15%, rgba(56,189,248,0.65), transparent 48%),
+                radial-gradient(circle at 82% 25%, rgba(244,114,182,0.48), transparent 48%),
+                linear-gradient(155deg, #0b1f38 0%, #131331 100%);
+  }}
+  .card {{
+    max-width: 440px; margin: 0 auto; padding: 22px 18px; border-radius: 24px;
+    background: linear-gradient(160deg, rgba(255,255,255,0.20), rgba(15,35,68,0.42));
+    border: 1.5px solid rgba(255,255,255,0.42); backdrop-filter: blur(22px);
+    box-shadow: 0 20px 44px rgba(0,16,44,0.45);
+  }}
+  .badge {{
+    width: 50px; height: 50px; margin: 0 auto 12px; border-radius: 999px;
+    display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, #10b981, #38bdf8); border: 1.5px solid rgba(255,255,255,0.7);
+  }}
+  h1 {{ margin: 0; text-align: center; font-size: 20px; font-weight: 900; }}
+  p.sub {{ text-align: center; font-size: 12.5px; color: rgba(255,255,255,0.78); line-height: 1.45; margin: 6px 0 18px; }}
+  .btn {{
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; padding: 13px 16px; border-radius: 999px; text-decoration: none;
+    font-size: 13.5px; font-weight: 800; cursor: pointer; border: 1.5px solid rgba(255,255,255,0.75);
+  }}
+  .btn-primary {{ background: linear-gradient(180deg, rgba(255,255,255,0.96), rgba(186,230,253,0.88)); color: #0b2447; }}
+  .btn-https {{ margin-top: 12px; background: linear-gradient(180deg, #34d399, #059669); color: #ffffff; }}
+  .steps {{ margin-top: 16px; padding: 14px; border-radius: 16px; background: rgba(0,0,0,0.24); border: 1px solid rgba(255,255,255,0.18); font-size: 12.5px; line-height: 1.55; color: rgba(255,255,255,0.88); }}
+  .steps h2 {{ margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #7dd3fc; }}
+  .steps ol {{ margin: 0; padding-left: 18px; }}
+  .steps li {{ margin-bottom: 5px; }}
+  .small {{ text-align: center; font-size: 11px; color: rgba(255,255,255,0.6); margin-top: 14px; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.6-3 8.5-7 10-4-1.5-7-5.4-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+    </div>
+    <h1>Activar HTTPS Seguro</h1>
+    <p class="sub">Instala el certificado privado de tu PC <b>una sola vez</b> para eliminar el aviso “No seguro” y poder instalar SolarHaze a pantalla completa.</p>
+
+    <a class="btn btn-primary" href="/ca.crt">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4.5v10.5m0 0l-4-4m4 4l4-4M5.5 19.5h13"/></svg>
+      <span>1. Descargar Certificado SolarHaze (.crt)</span>
+    </a>
+
+    <div class="steps">
+      <h2>En Android (Chrome)</h2>
+      <ol>
+        <li>Abre <b>Ajustes → Seguridad y privacidad → Más ajustes de seguridad → Encriptación y credenciales</b>.</li>
+        <li>Toca <b>Instalar certificado → Certificado de CA</b> (acepta “Instalar de todos modos”) y elige <b>SolarHaze-CA.crt</b>.</li>
+        <li>Vuelve aquí y pulsa el botón verde de abajo.</li>
+      </ol>
+      <h2 style="margin-top:12px;">En iPhone / iPad (Safari)</h2>
+      <ol>
+        <li>Acepta el perfil descargado → <b>Ajustes → Perfil descargado → Instalar</b>.</li>
+        <li>Ve a <b>Ajustes → General → Información → Confianza en certificados</b> y activa <b>SolarHaze Local Root CA</b>.</li>
+      </ol>
+    </div>
+
+    <a class="btn btn-https" href="{https_target}">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      <span>2. Abrir SolarHaze Seguro (HTTPS)</span>
+    </a>
+
+    <p class="small">100 % local en tu Wi-Fi · TLS 1.3 · Sin servidores externos.</p>
+  </div>
+</body>
+</html>"##
+    );
+    Html(html).into_response()
+}
+
+async fn serve_manifest(
+    State(state): State<MobileAppState>,
+    Query(q): Query<TokenQuery>,
+) -> impl IntoResponse {
+    let tok = q.t.unwrap_or_else(|| state.token.clone());
+    let manifest = json!({
+        "name": "SolarHaze Móvil",
+        "short_name": "SolarHaze",
+        "start_url": format!("/?t={tok}"),
+        "display": "standalone",
+        "orientation": "portrait",
+        "background_color": "#091b2c",
+        "theme_color": "#091b2c",
+        "icons": [
+            {
+                "src": "/api/icon.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any maskable"
+            }
+        ]
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(manifest.to_string()))
+        .unwrap()
+}
+
+async fn serve_app_icon() -> impl IntoResponse {
+    static ICON_BYTES: &[u8] = include_bytes!("../../src/assets/solar-emblem.png");
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "image/png")
+        .header(header::CACHE_CONTROL, "public, max-age=604800")
+        .body(Body::from(ICON_BYTES))
+        .unwrap()
+}
+
+async fn serve_index(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Html("<!doctype html><html><body style='background:#091b2c;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;text-align:center;padding:24px;'><div><h2>SolarHaze Móvil</h2><p>Escanea el código QR desde SolarHaze en tu PC para autorizar este dispositivo.</p></div></body></html>".to_string()),
+        )
+            .into_response();
+    }
+    let cookie = format!(
+        "sh_mobile_tok={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000",
+        state.token
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::SET_COOKIE, cookie)
+        .body(Body::from(MOBILE_CLIENT_HTML))
+        .unwrap()
+}
+
+async fn api_state(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let snap = state
+        .desktop_state
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    Json(snap).into_response()
+}
+
+struct ClientGuard(Arc<AtomicUsize>);
+impl Drop for ClientGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+async fn api_events(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    state.connected_clients.fetch_add(1, Ordering::Relaxed);
+    let guard = Arc::new(ClientGuard(state.connected_clients.clone()));
+    let rx = state.tx.subscribe();
+    let initial = state
+        .desktop_state
+        .read()
+        .ok()
+        .and_then(|g| serde_json::to_string(&*g).ok());
+
+    let stream = stream::unfold((rx, initial, guard), |(mut rx, mut init, guard)| async move {
+        if let Some(first) = init.take() {
+            return Some((Ok(Event::default().data(first)), (rx, None, guard)));
+        }
+        loop {
+            match rx.recv().await {
+                Ok(msg) => return Some((Ok(Event::default().data(msg)), (rx, None, guard))),
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15))))
+}
+
+async fn api_library(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut favorites = state.db.list_favorites().unwrap_or_default();
+    let mut downloads = state.db.list_downloads().unwrap_or_default();
+    let mut history = state.db.list_history().unwrap_or_default();
+    let mut local = state.db.list_local_tracks(None).unwrap_or_default();
+    local.truncate(120);
+
+    let mut discover = state
+        .discover_cache
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    if discover.is_empty() {
+        let saved_pl = state.db.get_setting("discover_playlist_url");
+        if let Ok(dw) = spotify::fetch_discover_weekly(&state.yt.client, saved_pl.as_deref()).await {
+            discover = dw.tracks;
+        }
+    }
+
+    for list in [
+        &mut favorites,
+        &mut downloads,
+        &mut history,
+        &mut local,
+        &mut discover,
+    ] {
+        for t in list.iter_mut() {
+            rewrite_track_for_mobile(t);
+        }
+    }
+
+    Json(json!({
+        "favorites": favorites,
+        "downloads": downloads,
+        "history": history,
+        "local": local,
+        "discover": discover,
+    }))
+    .into_response()
+}
+
+async fn api_search(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<SearchQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let term = q.q.unwrap_or_default();
+    let mut local_tracks = state.db.search_local_tracks(&term).unwrap_or_default();
+    let (mut online_tracks, _, _) = state.yt.search_music(&term).await.unwrap_or_default();
+    for t in &mut local_tracks {
+        rewrite_track_for_mobile(t);
+    }
+    for t in &mut online_tracks {
+        rewrite_track_for_mobile(t);
+    }
+    Json(json!({
+        "local_tracks": local_tracks,
+        "online_tracks": online_tracks,
+    }))
+    .into_response()
+}
+
+async fn api_lyrics(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<LyricsQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let title = q.title.unwrap_or_default();
+    let artist = q.artist.unwrap_or_default();
+    let dur = q.duration.unwrap_or(0.0);
+    let Ok(lyr) = lyrics::fetch_lyrics(&state.yt.client, &title, &artist, dur).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut translated = None;
+    if q.translate.as_deref() == Some("1") && !lyr.lines.is_empty() {
+        let key = format!("{}::{}", artist.to_lowercase(), title.to_lowercase());
+        translated = lyrics::translate_and_romanize_lyrics(
+            &state.yt.client,
+            &state.db,
+            &key,
+            &lyr.lines,
+            "es",
+        )
+        .await
+        .ok();
+    }
+    Json(json!({
+        "synced": lyr.synced,
+        "lines": lyr.lines,
+        "plain": lyr.plain,
+        "source": lyr.source,
+        "translated": translated,
+    }))
+    .into_response()
+}
+
+async fn api_cover(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<CoverQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(url) = q.url else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Ok(resp) = state
+        .http_client
+        .get(&url)
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
+        )
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+    else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .to_string();
+    match resp.bytes().await {
+        Ok(b) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, ct)
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(b))
+            .unwrap(),
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+async fn api_local_cover(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+    Query(q): Query<TokenQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if name.contains("..") || name.contains('/') || name.contains('\\') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let path = state.db.covers_dir.join(&name);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime_for_path(&path))
+            .header(header::CACHE_CONTROL, "public, max-age=86400")
+            .body(Body::from(bytes))
+            .unwrap(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn api_local_file(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<LocalFileQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(bytes) = URL_SAFE_NO_PAD.decode(q.p.as_bytes()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(decoded) = String::from_utf8(bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    stream_file_range(&PathBuf::from(decoded), &headers).await
+}
+
+async fn api_audio(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<AudioQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let id = q.id.unwrap_or_default();
+    let title = q.title.unwrap_or_default();
+    let artist = q.artist.unwrap_or_default();
+    let video_id = q.video_id.filter(|v| !v.trim().is_empty());
+
+    // 1. Archivo local por ID o descarga offline previa (0 ms!)
+    if !id.is_empty() {
+        if let Some(fp) = state.db.find_file_path_by_id(&id) {
+            return stream_file_range(&PathBuf::from(fp), &headers).await;
+        }
+    }
+    if let Some((dl_path, _, _)) = state
+        .db
+        .find_local_download(&artist, &title, video_id.as_deref())
+    {
+        return stream_file_range(&PathBuf::from(dl_path), &headers).await;
+    }
+
+    // 2. Resolver vía motor rápido Rust YouTubeEngine (~100 ms) y hacer proxy Range HTTP 206
+    let track = Track {
+        id: if id.is_empty() {
+            video_id.clone().unwrap_or_else(|| format!("mob_{title}"))
+        } else {
+            id
+        },
+        title,
+        artist,
+        album: String::new(),
+        duration_seconds: q.duration.unwrap_or(0.0),
+        cover: None,
+        file_path: None,
+        folder_id: None,
+        is_online: q.is_online.as_deref() != Some("0"),
+        is_spotify: false,
+        is_download: false,
+        video_id,
+        source: Some("YouTube Music".into()),
+        format: None,
+        play_count: 0,
+        added_at: None,
+    };
+
+    let Ok(resolved) = state
+        .yt
+        .resolve_stream(&state.db, &state.proxy, state.proxy_port, &track, false)
+        .await
+    else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+
+    let Some(raw_url) = resolved.raw_url else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let mut req = state.http_client.get(&raw_url).header(
+        header::USER_AGENT,
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+    );
+    if let Some(range) = headers.get(header::RANGE) {
+        req = req.header(header::RANGE, range.clone());
+    }
+    let Ok(upstream) = req.send().await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+
+    let status = upstream.status();
+    let mut builder = Response::builder().status(status);
+    let mut has_accept = false;
+    for h in [
+        header::CONTENT_TYPE,
+        header::CONTENT_LENGTH,
+        header::CONTENT_RANGE,
+        header::ACCEPT_RANGES,
+    ] {
+        if let Some(v) = upstream.headers().get(&h) {
+            if h == header::ACCEPT_RANGES {
+                has_accept = true;
+            }
+            builder = builder.header(h, v.clone());
+        }
+    }
+    if !has_accept {
+        builder = builder.header(header::ACCEPT_RANGES, "bytes");
+    }
+    builder
+        .body(Body::from_stream(upstream.bytes_stream()))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn sanitize_dl_filename(artist: &str, title: &str, ext: &str) -> String {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .map(|c| match c {
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\r' | '\n' => '_',
+                _ => c,
+            })
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(70)
+            .collect()
+    };
+    let a = clean(artist);
+    let t = clean(title);
+    let base = if !a.is_empty() && !t.is_empty() {
+        format!("{a} - {t}")
+    } else if !t.is_empty() {
+        t
+    } else {
+        "SolarHaze-Track".into()
+    };
+    format!("{base}.{ext}")
+}
+
+/// Descarga ultrarrápida (~0.4 s) al teléfono CON metadatos completos incrustados
+/// (Título, Artista, Álbum, Carátula HD y Letras sincronizadas LRC).
+async fn api_download(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<AudioQuery>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let id = q.id.unwrap_or_default();
+    let mut title = q.title.unwrap_or_default();
+    let mut artist = q.artist.unwrap_or_default();
+    let mut album = q.album.unwrap_or_default();
+    let mut cover = q.cover.filter(|c| !c.trim().is_empty());
+    let video_id = q.video_id.filter(|v| !v.trim().is_empty());
+
+    // Completar portada/álbum desde el estado actual o biblioteca si el query no los trajo
+    if cover.is_none() || album.is_empty() {
+        if let Ok(ds) = state.desktop_state.read() {
+            if let Some(ref cur) = ds.current_track {
+                if cur.id == id || (cur.title.eq_ignore_ascii_case(&title) && !title.is_empty()) {
+                    if cover.is_none() {
+                        cover = cur.cover.clone();
+                    }
+                    if album.is_empty() {
+                        album = cur.album.clone();
+                    }
+                    if title.is_empty() {
+                        title = cur.title.clone();
+                    }
+                    if artist.is_empty() {
+                        artist = cur.artist.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. Si es un archivo local de la biblioteca del PC, enviarlo directo desde disco a velocidad LAN
+    let file_to_send: PathBuf = if !id.is_empty() && q.is_online.as_deref() == Some("0") {
+        match state.db.find_file_path_by_id(&id) {
+            Some(fp) => PathBuf::from(fp),
+            None => return StatusCode::NOT_FOUND.into_response(),
+        }
+    } else {
+        // 2. Descarga turbo paralela (4×512 KB ~250 ms) + incrustación de Título, Artista, Álbum, Carátula y Letras
+        let track = Track {
+            id: if id.is_empty() {
+                video_id.clone().unwrap_or_else(|| format!("mob_{title}"))
+            } else {
+                id
+            },
+            title: title.clone(),
+            artist: artist.clone(),
+            album: album.clone(),
+            duration_seconds: q.duration.unwrap_or(0.0),
+            cover,
+            file_path: None,
+            folder_id: None,
+            is_online: true,
+            is_spotify: false,
+            is_download: false,
+            video_id,
+            source: Some("YouTube Music".into()),
+            format: None,
+            play_count: 0,
+            added_at: None,
+        };
+        match downloader::download_track_offline(
+            &state.db,
+            &state.yt,
+            &state.proxy,
+            state.proxy_port,
+            &track,
+        )
+        .await
+        {
+            Ok(p) => PathBuf::from(p),
+            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+        }
+    };
+
+    let Ok(file) = File::open(&file_to_send).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let ext = file_to_send
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("m4a");
+    let fname = sanitize_dl_filename(&artist, &title, ext);
+    let encoded_fname = urlencoding::encode(&fname);
+    let ascii_fallback: String = fname
+        .chars()
+        .map(|c| if c.is_ascii() && c != '"' && c != '\\' { c } else { '_' })
+        .collect();
+    let mime = mime_for_path(&file_to_send);
+    let stream = tokio_util::io::ReaderStream::new(file);
+    let mut b = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!(
+                "attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_fname}"
+            ),
+        );
+    if let Ok(meta) = tokio::fs::metadata(&file_to_send).await {
+        b = b.header(header::CONTENT_LENGTH, meta.len());
+    }
+    b.body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn api_command(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(payload): Json<Value>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if let Ok(guard) = state.app_handle.lock() {
+        if let Some(ref handle) = *guard {
+            let _ = handle.emit("mobile-command", payload);
+        }
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn api_toggle_favorite(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(track): Json<Track>,
+) -> impl IntoResponse {
+    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let added = match state.db.toggle_favorite(&track) {
+        Ok(a) => a,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
+        }
+    };
+    let fav_ids = state.db.list_favorite_ids();
+    if let Ok(mut ds) = state.desktop_state.write() {
+        ds.favorite_ids = fav_ids.clone();
+        if let Ok(json_str) = serde_json::to_string(&*ds) {
+            let _ = state.tx.send(json_str);
+        }
+    }
+    if let Ok(guard) = state.app_handle.lock() {
+        if let Some(ref handle) = *guard {
+            let _ = handle.emit("mobile-command", json!({ "action": "favorites_changed" }));
+        }
+    }
+    Json(json!({
+        "ok": true,
+        "added": added,
+        "favorite_ids": fav_ids,
+    }))
+    .into_response()
+}
+
+fn mime_for_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_lowercase())
+        .as_deref()
+    {
+        Some("mp3") => "audio/mpeg",
+        Some("flac") => "audio/flac",
+        Some("wav") => "audio/wav",
+        Some("m4a") | Some("mp4") | Some("aac") => "audio/mp4",
+        Some("ogg") | Some("opus") => "audio/ogg",
+        Some("webm") => "audio/webm",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn stream_file_range(path: &std::path::Path, headers: &HeaderMap) -> Response {
+    let Ok(meta) = tokio::fs::metadata(path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !meta.is_file() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let total = meta.len();
+    let mime = mime_for_path(path);
+    let Ok(mut file) = File::open(path).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+
+    if let Some(range_hdr) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some(spec) = range_hdr.strip_prefix("bytes=") {
+            let parts: Vec<&str> = spec.split('-').collect();
+            let start: u64 = parts.first().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let mut end: u64 = parts
+                .get(1)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(|| total.saturating_sub(1));
+            if end >= total {
+                end = total.saturating_sub(1);
+            }
+            if start <= end && start < total {
+                let len = end - start + 1;
+                if file.seek(std::io::SeekFrom::Start(start)).await.is_ok() {
+                    let mut buf = vec![0u8; len.min(2 * 1024 * 1024) as usize];
+                    let actual_end = start + buf.len() as u64 - 1;
+                    if file.read_exact(&mut buf).await.is_ok() {
+                        return Response::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header(header::CONTENT_TYPE, mime)
+                            .header(header::ACCEPT_RANGES, "bytes")
+                            .header(header::CONTENT_LENGTH, buf.len())
+                            .header(
+                                header::CONTENT_RANGE,
+                                format!("bytes {start}-{actual_end}/{total}"),
+                            )
+                            .body(Body::from(buf))
+                            .unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    let stream = tokio_util::io::ReaderStream::new(file);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, total)
+        .body(Body::from_stream(stream))
+        .unwrap()
+}

@@ -1,0 +1,268 @@
+import React, { useEffect, useRef, useState } from 'react'
+import SolarEmblem from './SolarEmblem'
+import {
+  SearchIcon,
+  HomeIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  SettingsGearIcon,
+  RefreshIcon,
+  DownloadIcon,
+  FilterLinesIcon,
+  CloseIcon,
+  WinMinimizeIcon,
+  WinMaximizeIcon,
+  WinRestoreIcon,
+  WinCloseIcon
+} from './SolarIcons'
+import { solarApi } from '../api/solarApi'
+
+/**
+ * Controles de ventana nativos estilo Windows 11 pegados arriba a la derecha (46×36 px, SVG nítido).
+ */
+export function NativeWindowControls() {
+  const [maximized, setMaximized] = useState(false)
+
+  useEffect(() => {
+    let unlisten = null
+    solarApi.isMaximized().then((m) => setMaximized(Boolean(m))).catch(() => {})
+    solarApi
+      .onWindowResize((m) => setMaximized(Boolean(m)))
+      .then((fn) => {
+        unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      if (typeof unlisten === 'function') unlisten()
+    }
+  }, [])
+
+  const handleToggleMax = async () => {
+    const next = await solarApi.toggleMaximize()
+    setMaximized(Boolean(next))
+  }
+
+  return (
+    <div className="sh-no-drag fixed top-0 right-0 z-[150] flex items-center select-none">
+      <button
+        type="button"
+        onClick={() => solarApi.minimize()}
+        title="Minimizar"
+        aria-label="Minimizar"
+        className="w-[46px] h-[36px] flex items-center justify-center bg-transparent hover:bg-white/14 active:bg-white/22 text-white/90 hover:text-white border-none cursor-pointer transition-colors"
+      >
+        <WinMinimizeIcon />
+      </button>
+      <button
+        type="button"
+        onClick={handleToggleMax}
+        title={maximized ? 'Restaurar' : 'Maximizar'}
+        aria-label={maximized ? 'Restaurar' : 'Maximizar'}
+        className="w-[46px] h-[36px] flex items-center justify-center bg-transparent hover:bg-white/14 active:bg-white/22 text-white/90 hover:text-white border-none cursor-pointer transition-colors"
+      >
+        {maximized ? <WinRestoreIcon /> : <WinMaximizeIcon />}
+      </button>
+      <button
+        type="button"
+        onClick={() => solarApi.close()}
+        title="Cerrar"
+        aria-label="Cerrar"
+        className="w-[46px] h-[36px] flex items-center justify-center bg-transparent hover:bg-[#e81123] active:bg-[#c50f1f] text-white/90 hover:text-white border-none cursor-pointer transition-colors"
+      >
+        <WinCloseIcon />
+      </button>
+    </div>
+  )
+}
+
+export default function TopPillBar({
+  activeView,
+  onGoHome,
+  onOpenSettings,
+  onOpenDiscover,
+  canGoBack,
+  canGoForward,
+  onGoBack,
+  onGoForward,
+  searchQuery,
+  onSearchChange,
+  onSearchSubmit,
+  isPlaying,
+  onRefreshApp,
+  isRefreshing = false,
+  updateInfo = null,
+  updateProgress = null,
+  isUpdatingApp = false,
+  onTriggerUpdate
+}) {
+  const searchRef = useRef(null)
+
+  const bindGlint = (ref) => ({
+    onPointerMove: (e) => {
+      const el = ref.current
+      if (!el) return
+      const r = el.getBoundingClientRect()
+      el.style.setProperty('--mx', `${e.clientX - r.left}px`)
+      el.style.setProperty('--my', `${e.clientY - r.top}px`)
+      el.style.setProperty('--glint', '0.9')
+    },
+    onPointerLeave: () => {
+      ref.current?.style.setProperty('--glint', '0')
+    }
+  })
+
+  const handleDoubleClick = (e) => {
+    // En Tauri v2, data-tauri-drag-region ya maneja arrastrar y doble clic para maximizar de forma nativa
+    if (typeof window !== 'undefined' && window.__TAURI_INTERNALS__) return
+    if (e.target.closest('.sh-no-drag')) return
+    solarApi.toggleMaximize()
+  }
+
+  const isHome = activeView === 'home'
+  const isSettings = activeView === 'settings'
+
+  return (
+    <header
+      data-tauri-drag-region
+      onDoubleClick={handleDoubleClick}
+      className="sh-drag h-[46px] shrink-0 grid grid-cols-[1fr_auto_1fr] items-center gap-3 relative z-40"
+    >
+      {/* Izquierda: Emblema SolarHaze + Flechas Atrás / Adelante */}
+      <div className="sh-no-drag flex items-center gap-2 justify-self-start">
+        <SolarEmblem size={36} isPlaying={isPlaying} onClick={onGoHome} />
+        <div className="flex items-center gap-1.5 ml-1">
+          <button
+            type="button"
+            disabled={!canGoBack}
+            onClick={onGoBack}
+            title="Atrás"
+            aria-label="Atrás"
+            className="w-[32px] h-[32px] rounded-full bg-white/[0.11] hover:bg-white/[0.22] disabled:opacity-35 disabled:cursor-default border border-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <ChevronLeftIcon size={15} />
+          </button>
+          <button
+            type="button"
+            disabled={!canGoForward}
+            onClick={onGoForward}
+            title="Adelante"
+            aria-label="Adelante"
+            className="w-[32px] h-[32px] rounded-full bg-white/[0.11] hover:bg-white/[0.22] disabled:opacity-35 disabled:cursor-default border border-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <ChevronRightIcon size={15} />
+          </button>
+        </div>
+      </div>
+
+      {/* Centro: Botón circular Inicio + Barra de búsqueda estilo Spotify centrada */}
+      <div className="sh-no-drag flex items-center gap-2.5 justify-self-center">
+        <button
+          type="button"
+          onClick={onGoHome}
+          title="Inicio"
+          aria-label="Inicio"
+          className={`w-[38px] h-[38px] rounded-full flex items-center justify-center border cursor-pointer transition-all duration-200 ${
+            isHome
+              ? 'sh-nav-active border-white/80'
+              : 'bg-white/[0.16] hover:bg-white/[0.26] border-white/38 text-white'
+          }`}
+        >
+          <HomeIcon size={18} filled={isHome} />
+        </button>
+
+        <form
+          ref={searchRef}
+          {...bindGlint(searchRef)}
+          onSubmit={(e) => {
+            e.preventDefault()
+            onSearchSubmit?.(searchQuery)
+          }}
+          className="sh-liquid-capsule w-[min(450px,38vw)] h-[38px] px-4 flex items-center gap-2.5"
+        >
+          <SearchIcon size={15} />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="¿Qué quieres reproducir?"
+            className="flex-1 bg-transparent border-none text-[13px] text-white placeholder:text-white/75 font-medium"
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              onClick={() => onSearchChange('')}
+              className="w-5 h-5 rounded-full bg-white/18 hover:bg-white/32 text-white flex items-center justify-center cursor-pointer border-none"
+              title="Limpiar búsqueda"
+            >
+              <CloseIcon size={11} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenDiscover}
+              title="Explorar Descubrimiento Semanal"
+              className="pl-2.5 border-l border-white/20 text-white/72 hover:text-white bg-transparent border-t-0 border-r-0 border-b-0 flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <FilterLinesIcon size={15} />
+            </button>
+          )}
+        </form>
+      </div>
+
+      {/* Derecha: Pill Actualizar Programa (si hay nueva release) + Refrescar (↻) + Ajustes */}
+      <div className="sh-no-drag flex items-center gap-2 justify-self-end mr-[136px]">
+        {(updateInfo?.update_available || isUpdatingApp) && (
+          <button
+            type="button"
+            disabled={isUpdatingApp}
+            onClick={() => onTriggerUpdate?.()}
+            title={
+              isUpdatingApp
+                ? updateProgress?.message || 'Instalando actualización...'
+                : `Nueva versión v${updateInfo.latest_version} disponible en GitHub — clic para actualizar`
+            }
+            className="h-[34px] px-3 rounded-full flex items-center gap-1.5 text-[11.5px] font-extrabold text-white cursor-pointer transition-all border border-emerald-300/55 bg-emerald-500/25 hover:bg-emerald-500/40 shadow-[0_0_16px_rgba(52,211,153,0.35)] disabled:opacity-80"
+          >
+            <DownloadIcon size={13} spinning={isUpdatingApp} />
+            <span className="whitespace-nowrap">
+              {isUpdatingApp
+                ? updateProgress?.stage === 'downloading'
+                  ? `Actualizando ${Math.round(updateProgress.percent || 0)}%`
+                  : 'Instalando...'
+                : `Actualizar v${updateInfo.latest_version}`}
+            </span>
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={isRefreshing}
+          onClick={(e) => onRefreshApp?.(e)}
+          title="Actualizar biblioteca, inicio y conexiones (Shift+clic para recarga total)"
+          aria-label="Actualizar"
+          className={`w-[34px] h-[34px] rounded-full flex items-center justify-center border cursor-pointer transition-all disabled:opacity-65 ${
+            isRefreshing
+              ? 'sh-nav-active border-white/80'
+              : 'bg-white/[0.12] hover:bg-white/[0.22] border-white/28 text-white/90 hover:text-white'
+          }`}
+        >
+          <span className={isRefreshing ? 'inline-flex animate-spin' : 'inline-flex'}>
+            <RefreshIcon size={15} />
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title="Ajustes y Diagnóstico"
+          aria-label="Ajustes"
+          className={`w-[34px] h-[34px] rounded-full flex items-center justify-center border cursor-pointer transition-all ${
+            isSettings
+              ? 'sh-nav-active border-white/80'
+              : 'bg-white/[0.12] hover:bg-white/[0.22] border-white/28 text-white/90 hover:text-white'
+          }`}
+        >
+          <SettingsGearIcon size={17} />
+        </button>
+      </div>
+    </header>
+  )
+}

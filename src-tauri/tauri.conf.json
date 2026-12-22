@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SolarHaze",
+  "version": "1.1.0",
+  "identifier": "com.solarhaze.player",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "SolarHaze",
+        "width": 1380,
+        "height": 860,
+        "minWidth": 980,
+        "minHeight": 640,
+        "decorations": false,
+        "shadow": true,
+        "transparent": false,
+        "center": true,
+        "resizable": true,
+        "minimizable": true,
+        "maximizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["appimage", "deb"],
+    "category": "AudioVideo",
+    "shortDescription": "Reproductor musical híbrido nativo con interfaz Liquid Gel",
+    "longDescription": "SolarHaze combina tu biblioteca musical local, streaming instantáneo, letras sincronizadas con traducción, Discord Rich Presence y control móvil LAN en una aplicación nativa en Rust.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "linux": {
+      "deb": {
+        "section": "sound",
+        "depends": []
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    }
+  }
+}

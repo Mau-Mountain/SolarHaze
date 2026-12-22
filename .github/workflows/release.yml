@@ -1,0 +1,166 @@
+name: Release SolarHaze (Windows + Linux)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (AppImage + deb)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            libasound2-dev \
+            patchelf \
+            fuse \
+            libfuse2
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Run Rust unit tests (Linux)
+        run: cargo test --manifest-path src-tauri/Cargo.toml updater::tests
+
+      - name: Build Linux AppImage and deb
+        env:
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npx tauri build --bundles deb,appimage
+
+      - name: Collect Linux artifacts
+        run: |
+          mkdir -p artifacts
+          APPIMAGE_FILE=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name "*.AppImage" | head -n 1)
+          DEB_FILE=$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name "*.deb" | head -n 1)
+          echo "Found AppImage: $APPIMAGE_FILE"
+          echo "Found deb: $DEB_FILE"
+          test -n "$APPIMAGE_FILE"
+          test -n "$DEB_FILE"
+          cp "$APPIMAGE_FILE" artifacts/SolarHaze-linux-x64.AppImage
+          cp "$DEB_FILE" artifacts/SolarHaze-linux-x64.deb
+          ls -lh artifacts/
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: solarhaze-linux
+          path: artifacts/*
+
+  build-windows:
+    name: Build Windows (Portable .exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Run Rust unit tests (Windows)
+        run: cargo test --manifest-path src-tauri/Cargo.toml updater::tests
+
+      - name: Build Windows release binary
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml
+
+      - name: Collect Windows artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          Copy-Item "src-tauri/target/release/solarhaze.exe" "artifacts/SolarHaze-windows-x64.exe"
+          Get-Item "artifacts/SolarHaze-windows-x64.exe" | Select-Object Name, Length
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: solarhaze-windows
+          path: artifacts/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-raw
+
+      - name: Prepare release files
+        run: |
+          mkdir -p release-files
+          cp release-raw/solarhaze-windows/SolarHaze-windows-x64.exe release-files/
+          cp release-raw/solarhaze-linux/SolarHaze-linux-x64.AppImage release-files/
+          cp release-raw/solarhaze-linux/SolarHaze-linux-x64.deb release-files/
+          cp scripts/Instalar-SolarHaze-Linux.sh release-files/
+          chmod +x release-files/Instalar-SolarHaze-Linux.sh
+          ls -lh release-files/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "SolarHaze ${{ github.ref_name }}"
+          generate_release_notes: true
+          files: |
+            release-files/SolarHaze-windows-x64.exe
+            release-files/SolarHaze-linux-x64.AppImage
+            release-files/SolarHaze-linux-x64.deb
+            release-files/Instalar-SolarHaze-Linux.sh
