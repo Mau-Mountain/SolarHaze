@@ -1,10 +1,10 @@
 use crate::db::Database;
 use crate::models::{ArtistProfile, DiscoverWeeklyResponse, Track};
-use crate::youtube::YouTubeEngine;
+use crate::youtube::{is_youtube_video_thumb, YouTubeEngine};
 use regex::Regex;
 use reqwest::Client;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -108,8 +108,8 @@ pub async fn fetch_discover_weekly(
     }
 
     // Obtener la carátula OFICIAL de cada canción vía Spotify oEmbed (100% de acierto, incluyendo indie/Vocaloid)
-    // con respaldo automático a Deezer si oEmbed fallara para alguna pista.
-    let sem = Arc::new(Semaphore::new(8));
+    // con reintento automático y respaldo a Deezer si oEmbed fallara para alguna pista.
+    let sem = Arc::new(Semaphore::new(6));
     let mut tasks = Vec::with_capacity(tracks.len());
     for (idx, tr) in tracks.iter().enumerate() {
         let cli = client.clone();
@@ -118,19 +118,34 @@ pub async fn fetch_discover_weekly(
         let fallback_q = format!("{} {}", tr.title, tr.artist);
         tasks.push(tokio::spawn(async move {
             let _permit = sem_c.acquire().await.ok();
-            // 1) Spotify oEmbed oficial (rápido y exacto para cada track ID)
+            // 1) Spotify oEmbed oficial (rápido y exacto para cada track ID, con 1 reintento si hay rate-limit)
             if !sp_id.is_empty() {
                 let oembed_url = format!(
                     "https://open.spotify.com/oembed?url=https://open.spotify.com/track/{sp_id}"
                 );
-                if let Ok(r) = cli.get(&oembed_url).timeout(Duration::from_secs(4)).send().await {
-                    if r.status().is_success() {
-                        if let Ok(v) = r.json::<Value>().await {
-                            if let Some(thumb) = v.get("thumbnail_url").and_then(|s| s.as_str()) {
-                                if thumb.starts_with("http") {
-                                    return (idx, Some(thumb.to_string()));
+                for attempt in 0..2 {
+                    if attempt > 0 {
+                        tokio::time::sleep(Duration::from_millis(280)).await;
+                    }
+                    if let Ok(r) = cli
+                        .get(&oembed_url)
+                        .header(
+                            "User-Agent",
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
+                        )
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await
+                    {
+                        if r.status().is_success() {
+                            if let Ok(v) = r.json::<Value>().await {
+                                if let Some(thumb) = v.get("thumbnail_url").and_then(|s| s.as_str()) {
+                                    if thumb.starts_with("http") {
+                                        return (idx, Some(thumb.to_string()));
+                                    }
                                 }
                             }
+                            break;
                         }
                     }
                 }
@@ -140,7 +155,13 @@ pub async fn fetch_discover_weekly(
                 "https://api.deezer.com/search?q={}&limit=1",
                 urlencoding::encode(&fallback_q)
             );
-            let cov = match cli.get(&dz_url).timeout(Duration::from_secs(4)).send().await {
+            let cov = match cli
+                .get(&dz_url)
+                .header("User-Agent", "Mozilla/5.0 SolarHaze")
+                .timeout(Duration::from_secs(4))
+                .send()
+                .await
+            {
                 Ok(r) => match r.json::<Value>().await {
                     Ok(v) => v
                         .pointer("/data/0/album/cover_big")
@@ -378,7 +399,7 @@ pub async fn fetch_artist_profile(
         .unwrap_or((None, None));
 
     let clean_low = clean.to_lowercase();
-    let mut seen_titles = HashSet::new();
+    let mut title_to_idx: HashMap<String, usize> = HashMap::new();
     let mut merged_songs: Vec<Track> = Vec::new();
 
     // 1) Canciones filtradas oficiales de YTM donde coincide el artista o aparece acreditado en el título (ej. SugarVision)
@@ -387,16 +408,29 @@ pub async fn fetch_artist_profile(
         let t_low = t.title.to_lowercase();
         if names_match_artist(&t.artist, &clean) || a_low.contains(&clean_low) || t_low.contains(&clean_low) {
             let k = t.title.to_lowercase().trim().to_string();
-            if seen_titles.insert(k) {
+            if !title_to_idx.contains_key(&k) {
+                title_to_idx.insert(k, merged_songs.len());
                 merged_songs.push(t);
             }
         }
     }
 
-    // 2) Canciones Top 30 de Deezer (solo si Deezer coincidió exactamente con el artista)
+    // 2) Canciones Top 30 de Deezer (si ya existe en YTM con miniatura de vídeo/vacía, mejorar carátula oficial!)
     for t in dz_top_tracks {
         let k = t.title.to_lowercase().trim().to_string();
-        if seen_titles.insert(k) {
+        if let Some(&idx) = title_to_idx.get(&k) {
+            if let Some(existing) = merged_songs.get_mut(idx) {
+                if is_youtube_video_thumb(existing.cover.as_deref()) && !is_youtube_video_thumb(t.cover.as_deref()) {
+                    existing.cover = t.cover;
+                }
+                if (existing.album == "YouTube Music" || existing.album == "YouTube" || existing.album.is_empty())
+                    && !t.album.is_empty()
+                {
+                    existing.album = t.album;
+                }
+            }
+        } else {
+            title_to_idx.insert(k, merged_songs.len());
             merged_songs.push(t);
         }
     }
@@ -412,7 +446,8 @@ pub async fn fetch_artist_profile(
             }
             if is_top_sub || names_match_artist(&t.artist, &clean) || a_low.contains(&clean_low) || t_low.contains(&clean_low) {
                 let k = t.title.to_lowercase().trim().to_string();
-                if seen_titles.insert(k) {
+                if !title_to_idx.contains_key(&k) {
+                    title_to_idx.insert(k, merged_songs.len());
                     merged_songs.push(t);
                 }
             }
@@ -424,7 +459,8 @@ pub async fn fetch_artist_profile(
         for t in local_matches {
             if names_match_artist(&t.artist, &clean) {
                 let k = t.title.to_lowercase().trim().to_string();
-                if seen_titles.insert(k) {
+                if !title_to_idx.contains_key(&k) {
+                    title_to_idx.insert(k, merged_songs.len());
                     merged_songs.push(t);
                 }
             }
@@ -432,6 +468,9 @@ pub async fn fetch_artist_profile(
     }
 
     merged_songs.truncate(30);
+    // Enriquecer cualquier pista restante con miniatura de YouTube (ytimg.com / 16:9) hacia carátula cuadrada oficial
+    let enrich_len = merged_songs.len();
+    yt.enrich_official_album_covers(&mut merged_songs, enrich_len).await;
 
     let fallback_cover = merged_songs.first().and_then(|t| t.cover.clone());
     Ok(ArtistProfile {

@@ -15,7 +15,7 @@ import { DEFAULT_PALETTE } from '../utils/colorPalette'
 import { useI18n } from '../i18n'
 
 function formatTime(sec) {
-  if (!sec || isNaN(sec) || sec < 0) return '0:00'
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00'
   const m = Math.floor(sec / 60)
   const s = Math.floor(sec % 60)
   return `${m}:${s < 10 ? '0' : ''}${s}`
@@ -86,7 +86,7 @@ export default function FullscreenMirage({
 
   if (!open || !track) return null
 
-  const pct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
+  const pct = Number.isFinite(duration) && duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
   const pal = palette || DEFAULT_PALETTE
   const hasLines = Boolean(lyrics?.lines?.length)
   const trLines = translatedLyrics?.lines || null
@@ -181,6 +181,7 @@ export default function FullscreenMirage({
           <div className="w-full px-3">
             <div
               onClick={(e) => {
+                if (!Number.isFinite(duration) || duration <= 0) return
                 const r = e.currentTarget.getBoundingClientRect()
                 const p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
                 onSeek(p * duration)

@@ -10,7 +10,7 @@ import {
 } from './SolarIcons'
 
 function formatTime(sec) {
-  if (!sec || isNaN(sec) || sec <= 0) return '--:--'
+  if (!Number.isFinite(sec) || sec <= 0) return '--:--'
   const m = Math.floor(sec / 60)
   const s = Math.floor(sec % 60)
   return `${m}:${s < 10 ? '0' : ''}${s}`

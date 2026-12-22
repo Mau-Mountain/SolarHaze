@@ -1,12 +1,13 @@
 use crate::db::{canonical_track_key, normalize_key, strip_edition_tags, Database};
 use crate::models::{AlbumSummary, ArtistSummary, StreamResolution, Track};
-use crate::stream_proxy::ProxyState;
+use crate::stream_proxy::{find_ffmpeg_binary, ProxyState};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 
 const YTM_SONGS_PARAM: &str = "EgWKAQIIAWoMEAMQBBAJEAoQBRAV";
 const YTM_ARTISTS_PARAM: &str = "EgWKAQIgAWoMEAMQBBAJEAoQBRAV";
@@ -15,9 +16,54 @@ const RAM_RECHECK_AFTER: Duration = Duration::from_secs(15 * 60);
 const VISITOR_TTL: Duration = Duration::from_secs(12 * 60);
 const MAX_CACHE_ENTRIES: usize = 64;
 
+#[derive(Clone, Debug)]
+struct ExtractedAudio {
+    url: String,
+    mime_type: String,
+    codec: String,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ExtractedFormats {
+    aac: Option<ExtractedAudio>,
+    opus: Option<ExtractedAudio>,
+}
+
+impl ExtractedFormats {
+    fn has_any(&self) -> bool {
+        self.aac.is_some() || self.opus.is_some()
+    }
+
+    fn pick(&self, prefer_opus: bool) -> Option<(ExtractedAudio, Option<ExtractedAudio>)> {
+        if prefer_opus {
+            match (&self.opus, &self.aac) {
+                (Some(op), Some(aa)) => Some((op.clone(), Some(aa.clone()))),
+                (Some(op), None) => Some((op.clone(), None)),
+                (None, Some(aa)) => Some((aa.clone(), None)),
+                (None, None) => None,
+            }
+        } else {
+            match (&self.aac, &self.opus) {
+                (Some(aa), Some(op)) => Some((aa.clone(), Some(op.clone()))),
+                (Some(aa), None) => Some((aa.clone(), None)),
+                (None, Some(op)) => Some((op.clone(), None)),
+                (None, None) => None,
+            }
+        }
+    }
+}
+
+fn should_prefer_opus(preferred_codec: Option<&str>) -> bool {
+    match preferred_codec.map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("opus") | Some("webm") => true,
+        Some("aac") | Some("m4a") | Some("mp4") => false,
+        _ => cfg!(target_os = "linux"),
+    }
+}
+
 #[derive(Clone)]
 struct CachedStream {
-    raw_url: String,
+    formats: ExtractedFormats,
     video_id: String,
     title: String,
     artist: String,
@@ -257,7 +303,9 @@ impl YouTubeEngine {
         Ok((tracks, artists, albums))
     }
 
-    /// Búsqueda híbrida completa en YouTube Music (General + Canciones + Artistas oficiales en paralelo)
+    /// Búsqueda híbrida completa en YouTube Music (General + Canciones + Artistas oficiales en paralelo).
+    /// Promueve siempre versiones oficiales de estudio (carátula cuadrada de álbum) sobre videos de YouTube,
+    /// deduplica por clave canónica y enriquece cualquier miniatura de YouTube con carátula oficial (Deezer/iTunes).
     pub async fn search_music(&self, query: &str) -> Result<(Vec<Track>, Vec<ArtistSummary>, Vec<AlbumSummary>), String> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -274,19 +322,116 @@ impl YouTubeEngine {
         let (song_tracks, _, _) = songs_res.unwrap_or_default();
         let (_, official_artists, _) = artists_res.unwrap_or_default();
 
-        // Combinar canciones: Top Card primero (all_tracks[0] si existe), luego Songs filtradas (mejores metadatos), luego resto
-        let mut tracks = Vec::new();
-        let mut seen_t = std::collections::HashSet::new();
-        if let Some(first) = all_tracks.first() {
-            if seen_t.insert(first.id.clone()) {
-                tracks.push(first.clone());
+        // 1) Si la Tarjeta Principal (all_tracks[0]) es un Vídeo de YouTube (miniatura 16:9 ytimg.com),
+        // buscar primero la Canción Oficial de Estudio equivalente (misma pista con carátula cuadrada de álbum).
+        let mut promoted_top: Option<Track> = None;
+        let mut replaced_video_card_id: Option<String> = None;
+        if let Some(first_card) = all_tracks.first() {
+            let card_is_video = first_card.source.as_deref() != Some("YouTube Music")
+                || is_youtube_video_thumb(first_card.cover.as_deref());
+            if !card_is_video {
+                promoted_top = Some(first_card.clone());
+            } else {
+                // a) Buscar coincidencia exacta en song_tracks ya descargados (0 ms)
+                let card_canon = canonical_track_key(&first_card.artist, &first_card.title);
+                if let Some(matched) = song_tracks.iter().find(|s| {
+                    let sc = canonical_track_key(&s.artist, &s.title);
+                    (!card_canon.is_empty() && sc == card_canon)
+                        || score_candidate(s, &first_card.title, &first_card.artist, first_card.duration_seconds, 0) >= 220
+                }) {
+                    promoted_top = Some(matched.clone());
+                    replaced_video_card_id = Some(first_card.id.clone());
+                } else {
+                    // b) Consulta dirigida rápida con el título/artista corregido del Top Card (cubre errores de tipeo en la búsqueda)
+                    let primary_art = clean_primary_artist(&first_card.artist);
+                    let refined_q = format!("{} {}", strip_edition_tags(&first_card.title), primary_art)
+                        .trim()
+                        .to_string();
+                    if !refined_q.is_empty() {
+                        if let Ok((refined_songs, _, _)) = self
+                            .search_music_raw(&refined_q, Some(YTM_SONGS_PARAM))
+                            .await
+                        {
+                            if let Some((sc, best)) = pick_best_candidate_scored(
+                                &refined_songs,
+                                &first_card.title,
+                                &first_card.artist,
+                                first_card.duration_seconds,
+                            ) {
+                                if sc >= 160 {
+                                    promoted_top = Some(best.clone());
+                                    replaced_video_card_id = Some(first_card.id.clone());
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        for t in song_tracks.into_iter().chain(all_tracks.into_iter()) {
-            if seen_t.insert(t.id.clone()) {
-                tracks.push(t);
+
+        // 2) Combinar y deduplicar por ID y clave canónica, prefiriendo SIEMPRE Canciones Oficiales (carátula cuadrada)
+        // frente a vídeos de YouTube con miniatura 16:9.
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut seen_ids: HashSet<String> = HashSet::new();
+        let mut canon_to_idx: HashMap<String, usize> = HashMap::new();
+        let promoted_id = promoted_top.as_ref().map(|t| t.id.clone());
+        if let Some(ref vid_id) = replaced_video_card_id {
+            if promoted_id.as_deref() != Some(vid_id.as_str()) {
+                seen_ids.insert(vid_id.clone());
             }
         }
+
+        let mut push_track = |t: Track| {
+            if !seen_ids.insert(t.id.clone()) {
+                return;
+            }
+            let ck = canonical_track_key(&t.artist, &t.title);
+            let incoming_official = t.source.as_deref() == Some("YouTube Music")
+                && !is_youtube_video_thumb(t.cover.as_deref());
+            if !ck.is_empty() {
+                if let Some(&existing_idx) = canon_to_idx.get(&ck) {
+                    let existing = &tracks[existing_idx];
+                    let existing_official = existing.source.as_deref() == Some("YouTube Music")
+                        && !is_youtube_video_thumb(existing.cover.as_deref());
+                    if incoming_official && !existing_official {
+                        tracks[existing_idx] = t;
+                    }
+                    return;
+                }
+                canon_to_idx.insert(ck, tracks.len());
+            }
+            tracks.push(t);
+        };
+
+        if let Some(top) = promoted_top {
+            push_track(top);
+        }
+        for t in song_tracks {
+            push_track(t);
+        }
+        for t in all_tracks {
+            push_track(t);
+        }
+
+        // 3) Ordenar priorizando: (a) pista oficial promovida del Top Card, (b) relevancia real con la consulta,
+        // (c) canciones oficiales de álbum frente a vídeos de YouTube.
+        let mut indexed: Vec<(usize, i32, Track)> = tracks
+            .into_iter()
+            .enumerate()
+            .map(|(orig_idx, t)| {
+                let is_promoted = promoted_id.as_deref() == Some(t.id.as_str());
+                let rel = score_search_display_rank(&t, trimmed, orig_idx, is_promoted);
+                (orig_idx, rel, t)
+            })
+            .collect();
+        indexed.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut tracks: Vec<Track> = indexed.into_iter().map(|(_, _, t)| t).collect();
+        tracks.truncate(24);
+
+        // 4) Enriquecer carátulas oficiales cuadradas (Deezer -> iTunes) para cualquier resultado restante
+        // que todavía tenga una miniatura de vídeo de YouTube (i.ytimg.com o 16:9) o sin carátula.
+        let total_tracks = tracks.len();
+        self.enrich_official_album_covers(&mut tracks, total_tracks).await;
 
         // Combinar artistas: priorizar Artistas Oficiales + Top Card y ordenar por coincidencia real con la consulta
         let q_low = trimmed.to_lowercase();
@@ -317,10 +462,47 @@ impl YouTubeEngine {
             }
         }
 
-        tracks.truncate(24);
         artists.truncate(10);
         albums.truncate(12);
         Ok((tracks, artists, albums))
+    }
+
+    pub(crate) async fn enrich_official_album_covers(&self, tracks: &mut [Track], max_check: usize) {
+        let indices: Vec<usize> = tracks
+            .iter()
+            .enumerate()
+            .take(max_check)
+            .filter(|(_, t)| is_youtube_video_thumb(t.cover.as_deref()))
+            .map(|(i, _)| i)
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        let sem = Arc::new(Semaphore::new(6));
+        let mut tasks = Vec::with_capacity(indices.len());
+        for idx in indices {
+            let cli = self.client.clone();
+            let sem_c = sem.clone();
+            let title = strip_edition_tags(&tracks[idx].title);
+            let artist = clean_primary_artist(&tracks[idx].artist);
+            tasks.push(tokio::spawn(async move {
+                let _permit = sem_c.acquire().await.ok();
+                let cov = lookup_official_cover_art(&cli, &title, &artist).await;
+                (idx, cov)
+            }));
+        }
+        for task in tasks {
+            if let Ok((idx, Some((cov, opt_album)))) = task.await {
+                if let Some(t) = tracks.get_mut(idx) {
+                    t.cover = Some(cov);
+                    if let Some(alb) = opt_album {
+                        if t.album == "YouTube Music" || t.album == "YouTube" || t.album.is_empty() {
+                            t.album = alb;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Búsqueda de respaldo en YouTube Web estándar (para pistas indie o re-subidas que no están en YTM Songs)
@@ -358,8 +540,8 @@ impl YouTubeEngine {
     /// 1) Descarga local offline (<1 ms)
     /// 2) Caché RAM vigente (0 ms durante 15 min)
     /// 3) Caché permanente SQLite de videoId (evita re-buscar en YTM)
-    /// 4) Vía rápida Innertube VISIONOS en Rust (~90-180 ms) con auto-rotación de visitorData
-    /// 5) Respaldo automático `yt-dlp.exe` verificado + Auto-rescate si el ID murió
+    /// 4) Vía rápida Innertube VISIONOS en Rust (~90-180 ms) extrayendo Opus/WebM + AAC/MP4 en paralelo
+    /// 5) Respaldo automático `yt-dlp` verificado + Auto-rescate si el ID murió
     pub async fn resolve_stream(
         &self,
         db: &Database,
@@ -368,12 +550,33 @@ impl YouTubeEngine {
         track: &Track,
         force_fresh: bool,
     ) -> Result<StreamResolution, String> {
-        self.resolve_stream_inner(db, proxy, proxy_port, track, force_fresh, true)
+        self.resolve_stream_inner(db, proxy, proxy_port, track, force_fresh, true, None)
             .await
     }
 
+    pub async fn resolve_stream_with_codec(
+        &self,
+        db: &Database,
+        proxy: &ProxyState,
+        proxy_port: u16,
+        track: &Track,
+        force_fresh: bool,
+        preferred_codec: Option<&str>,
+    ) -> Result<StreamResolution, String> {
+        self.resolve_stream_inner(
+            db,
+            proxy,
+            proxy_port,
+            track,
+            force_fresh,
+            true,
+            preferred_codec,
+        )
+        .await
+    }
+
     /// Pre-calentamiento ligero en segundo plano: SOLO usa vía rápida Rust (~100 ms),
-    /// deduplica solicitudes en vuelo y NUNCA lanza yt-dlp.exe en segundo plano.
+    /// deduplica solicitudes en vuelo y NUNCA lanza yt-dlp en segundo plano.
     pub async fn prefetch_fast(
         &self,
         db: &Database,
@@ -407,11 +610,69 @@ impl YouTubeEngine {
             }
         }
         let _ = self
-            .resolve_stream_inner(db, proxy, proxy_port, track, false, false)
+            .resolve_stream_inner(db, proxy, proxy_port, track, false, false, None)
             .await;
         if let Ok(mut inflight) = self.in_flight_prefetch.lock() {
             inflight.remove(&cache_key);
         }
+    }
+
+    fn build_remote_resolution(
+        proxy: &ProxyState,
+        proxy_port: u16,
+        token_seed: &str,
+        formats: &ExtractedFormats,
+        prefer_opus: bool,
+        video_id: String,
+        title: String,
+        artist: String,
+        source_label: String,
+        method: String,
+        elapsed_ms: u128,
+    ) -> Option<StreamResolution> {
+        let (primary, fallback) = formats.pick(prefer_opus)?;
+        let primary_token = format!("sh_{}_{}", hash_short(token_seed), primary.codec);
+        proxy.register_remote_stream(
+            &primary_token,
+            primary.url.clone(),
+            Some(primary.mime_type.clone()),
+        );
+        let audio_url = format!("http://127.0.0.1:{proxy_port}/stream/{primary_token}");
+
+        let (fallback_audio_url, fallback_mime_type, fallback_codec) = if let Some(fb) = fallback {
+            let fb_token = format!("sh_{}_{}", hash_short(token_seed), fb.codec);
+            proxy.register_remote_stream(&fb_token, fb.url, Some(fb.mime_type.clone()));
+            (
+                Some(format!("http://127.0.0.1:{proxy_port}/stream/{fb_token}")),
+                Some(fb.mime_type),
+                Some(fb.codec),
+            )
+        } else {
+            (None, None, None)
+        };
+
+        let compat_audio_url = find_ffmpeg_binary()
+            .map(|_| format!("http://127.0.0.1:{proxy_port}/stream-compat/{primary_token}"));
+
+        Some(StreamResolution {
+            audio_url,
+            fallback_audio_url,
+            compat_audio_url,
+            mime_type: Some(primary.mime_type),
+            fallback_mime_type,
+            codec: Some(primary.codec),
+            fallback_codec,
+            raw_url: Some(primary.url),
+            video_id: Some(video_id.clone()),
+            youtube_url: Some(format!("https://www.youtube.com/watch?v={video_id}")),
+            music_url: Some(format!("https://music.youtube.com/watch?v={video_id}")),
+            resolved_title: Some(title),
+            resolved_artist: Some(artist),
+            source_label,
+            is_local: false,
+            elapsed_ms,
+            method,
+        })
     }
 
     async fn resolve_stream_inner(
@@ -422,14 +683,22 @@ impl YouTubeEngine {
         track: &Track,
         force_fresh: bool,
         allow_slow_fallback: bool,
+        preferred_codec: Option<&str>,
     ) -> Result<StreamResolution, String> {
         let t0 = Instant::now();
+        let prefer_opus = should_prefer_opus(preferred_codec);
 
         // 1. Archivo local directo o descarga offline previa (0 ms!)
         if let Some(fp) = &track.file_path {
             if !track.is_online && std::path::Path::new(fp).exists() {
                 return Ok(StreamResolution {
                     audio_url: ProxyState::local_file_url(proxy_port, fp),
+                    fallback_audio_url: None,
+                    compat_audio_url: ProxyState::local_compat_url(proxy_port, fp),
+                    mime_type: None,
+                    fallback_mime_type: None,
+                    codec: track.format.clone(),
+                    fallback_codec: None,
                     raw_url: None,
                     video_id: track.video_id.clone(),
                     youtube_url: None,
@@ -443,22 +712,30 @@ impl YouTubeEngine {
                 });
             }
         }
-        if let Some((dl_path, _fmt, ytid)) =
-            db.find_local_download(&track.artist, &track.title, track.video_id.as_deref())
-        {
-            return Ok(StreamResolution {
-                audio_url: ProxyState::local_file_url(proxy_port, &dl_path),
-                raw_url: None,
-                video_id: ytid.clone(),
-                youtube_url: ytid.as_ref().map(|v| format!("https://www.youtube.com/watch?v={v}")),
-                music_url: ytid.as_ref().map(|v| format!("https://music.youtube.com/watch?v={v}")),
-                resolved_title: Some(track.title.clone()),
-                resolved_artist: Some(track.artist.clone()),
-                source_label: "Descarga Offline (0 ms)".into(),
-                is_local: true,
-                elapsed_ms: t0.elapsed().as_millis(),
-                method: "offline-cache".into(),
-            });
+        if !force_fresh {
+            if let Some((dl_path, fmt, ytid)) =
+                db.find_local_download(&track.artist, &track.title, track.video_id.as_deref())
+            {
+                return Ok(StreamResolution {
+                    audio_url: ProxyState::local_file_url(proxy_port, &dl_path),
+                    fallback_audio_url: None,
+                    compat_audio_url: ProxyState::local_compat_url(proxy_port, &dl_path),
+                    mime_type: None,
+                    fallback_mime_type: None,
+                    codec: Some(fmt),
+                    fallback_codec: None,
+                    raw_url: None,
+                    video_id: ytid.clone(),
+                    youtube_url: ytid.as_ref().map(|v| format!("https://www.youtube.com/watch?v={v}")),
+                    music_url: ytid.as_ref().map(|v| format!("https://music.youtube.com/watch?v={v}")),
+                    resolved_title: Some(track.title.clone()),
+                    resolved_artist: Some(track.artist.clone()),
+                    source_label: "Descarga Offline (0 ms)".into(),
+                    is_local: true,
+                    elapsed_ms: t0.elapsed().as_millis(),
+                    method: "offline-cache".into(),
+                });
+            }
         }
 
         let cache_key = format!("{}::{}", track.id, normalize_key(&track.artist, &track.title));
@@ -468,27 +745,29 @@ impl YouTubeEngine {
             let cached_opt = self.cache.lock().ok().and_then(|m| m.get(&cache_key).cloned());
             if let Some(entry) = cached_opt {
                 if entry.inserted_at.elapsed() < STREAM_CACHE_TTL {
-                    let ok = if entry.inserted_at.elapsed() > RAM_RECHECK_AFTER {
-                        self.check_reachable(&entry.raw_url, true).await
-                    } else {
-                        true
-                    };
-                    if ok {
-                        let token = format!("sh_{}", hash_short(&cache_key));
-                        proxy.register_remote_url(&token, entry.raw_url.clone());
-                        return Ok(StreamResolution {
-                            audio_url: format!("http://127.0.0.1:{proxy_port}/stream/{token}"),
-                            raw_url: Some(entry.raw_url),
-                            video_id: Some(entry.video_id.clone()),
-                            youtube_url: Some(format!("https://www.youtube.com/watch?v={}", entry.video_id)),
-                            music_url: Some(format!("https://music.youtube.com/watch?v={}", entry.video_id)),
-                            resolved_title: Some(entry.title),
-                            resolved_artist: Some(entry.artist),
-                            source_label: entry.source,
-                            is_local: false,
-                            elapsed_ms: t0.elapsed().as_millis(),
-                            method: format!("ram-cache({})", entry.method),
-                        });
+                    if let Some((primary, _)) = entry.formats.pick(prefer_opus) {
+                        let ok = if entry.inserted_at.elapsed() > RAM_RECHECK_AFTER {
+                            self.check_reachable(&primary.url, true).await
+                        } else {
+                            true
+                        };
+                        if ok {
+                            if let Some(res) = Self::build_remote_resolution(
+                                proxy,
+                                proxy_port,
+                                &cache_key,
+                                &entry.formats,
+                                prefer_opus,
+                                entry.video_id.clone(),
+                                entry.title.clone(),
+                                entry.artist.clone(),
+                                entry.source.clone(),
+                                format!("ram-cache({})", entry.method),
+                                t0.elapsed().as_millis(),
+                            ) {
+                                return Ok(res);
+                            }
+                        }
                     }
                 }
             }
@@ -500,12 +779,12 @@ impl YouTubeEngine {
         let (mut video_id, mut res_title, mut res_artist, mut res_source) =
             self.resolve_video_id(db, track, force_fresh).await?;
 
-        // 4. Extraer stream del video_id inicial (Innertube VISIONOS ~90-180 ms con auto-rotación de visitorData y verificación 206)
-        let mut resolved_pair: Option<(String, String)> = None;
+        // 4. Extraer stream del video_id inicial (Innertube VISIONOS ~90-180 ms: extrae Opus/WebM + AAC/MP4 simultáneamente)
+        let mut resolved_pair: Option<(ExtractedFormats, String)> = None;
         let mut is_dead_video = false;
-        match self.extract_via_innertube_fast(&video_id).await {
-            Ok(url) => {
-                resolved_pair = Some((url, "rust-innertube-fast".into()));
+        match self.extract_via_innertube_fast(&video_id, prefer_opus).await {
+            Ok(fmts) => {
+                resolved_pair = Some((fmts, "rust-innertube-fast".into()));
             }
             Err(e) if e.starts_with("UNPLAYABLE:") => {
                 is_dead_video = true;
@@ -513,16 +792,22 @@ impl YouTubeEngine {
             Err(_) => {}
         }
 
-        // Si es pre-calentamiento en segundo plano, nunca disparar yt-dlp.exe ni búsquedas de rescate pesadas
+        // Si es pre-calentamiento en segundo plano, nunca disparar yt-dlp ni búsquedas de rescate pesadas
         if resolved_pair.is_none() && !allow_slow_fallback {
             return Err("Prefetch omitido (requiere extracción lenta)".into());
         }
 
         // 5. Respaldo yt-dlp solo si el video NO está marcado como borrado/no disponible, verificando que sea reproducible
         if resolved_pair.is_none() && !is_dead_video {
-            if let Ok(url) = self.extract_via_ytdlp(&video_id).await {
-                if self.check_reachable(&url, true).await {
-                    resolved_pair = Some((url, "yt-dlp-fallback".into()));
+            if let Ok(ext) = self.extract_via_ytdlp(&video_id, prefer_opus).await {
+                if self.check_reachable(&ext.url, true).await {
+                    let mut fmts = ExtractedFormats::default();
+                    if ext.codec == "opus" {
+                        fmts.opus = Some(ext);
+                    } else {
+                        fmts.aac = Some(ext);
+                    }
+                    resolved_pair = Some((fmts, "yt-dlp-fallback".into()));
                 }
             }
         }
@@ -530,19 +815,23 @@ impl YouTubeEngine {
         // 6. AUTO-RESCATE DE ID MUERTO/NO DISPONIBLE (instantáneo en Rust y cacheado permanentemente!)
         if resolved_pair.is_none() && !track.title.trim().is_empty() {
             let dead_id = video_id.clone();
-            let rescue_cands = self
-                .find_rescue_candidates(track, &dead_id)
-                .await;
+            let rescue_cands = self.find_rescue_candidates(track, &dead_id).await;
             for cand in rescue_cands.into_iter().take(3) {
                 let cand_vid = cand.video_id.clone().unwrap_or_else(|| cand.id.clone());
-                let mut extracted: Option<(String, String)> = None;
-                if let Ok(u) = self.extract_via_innertube_fast(&cand_vid).await {
-                    extracted = Some((u, "rust-rescue-fast".into()));
+                let mut extracted: Option<(ExtractedFormats, String)> = None;
+                if let Ok(fmts) = self.extract_via_innertube_fast(&cand_vid, prefer_opus).await {
+                    extracted = Some((fmts, "rust-rescue-fast".into()));
                 }
                 if extracted.is_none() {
-                    if let Ok(u) = self.extract_via_ytdlp(&cand_vid).await {
-                        if self.check_reachable(&u, true).await {
-                            extracted = Some((u, "yt-dlp-rescue".into()));
+                    if let Ok(ext) = self.extract_via_ytdlp(&cand_vid, prefer_opus).await {
+                        if self.check_reachable(&ext.url, true).await {
+                            let mut fmts = ExtractedFormats::default();
+                            if ext.codec == "opus" {
+                                fmts.opus = Some(ext);
+                            } else {
+                                fmts.aac = Some(ext);
+                            }
+                            extracted = Some((fmts, "yt-dlp-rescue".into()));
                         }
                     }
                 }
@@ -566,8 +855,12 @@ impl YouTubeEngine {
             }
         }
 
-        let (raw_url, method) = resolved_pair
-            .ok_or_else(|| format!("No se pudo extraer audio para \"{}\" (ID {video_id} no disponible y sin copia alternativa)", track.title))?;
+        let (formats, method) = resolved_pair.ok_or_else(|| {
+            format!(
+                "No se pudo extraer audio para \"{}\" (ID {video_id} no disponible y sin copia alternativa)",
+                track.title
+            )
+        })?;
 
         // Guardar en caché RAM
         if let Ok(mut map) = self.cache.lock() {
@@ -583,7 +876,7 @@ impl YouTubeEngine {
             map.insert(
                 cache_key.clone(),
                 CachedStream {
-                    raw_url: raw_url.clone(),
+                    formats: formats.clone(),
                     video_id: video_id.clone(),
                     title: res_title.clone(),
                     artist: res_artist.clone(),
@@ -594,22 +887,21 @@ impl YouTubeEngine {
             );
         }
 
-        let token = format!("sh_{}", hash_short(&format!("{cache_key}_{}", t0.elapsed().as_nanos())));
-        proxy.register_remote_url(&token, raw_url.clone());
-
-        Ok(StreamResolution {
-            audio_url: format!("http://127.0.0.1:{proxy_port}/stream/{token}"),
-            raw_url: Some(raw_url),
-            video_id: Some(video_id.clone()),
-            youtube_url: Some(format!("https://www.youtube.com/watch?v={video_id}")),
-            music_url: Some(format!("https://music.youtube.com/watch?v={video_id}")),
-            resolved_title: Some(res_title),
-            resolved_artist: Some(res_artist),
-            source_label: res_source,
-            is_local: false,
-            elapsed_ms: t0.elapsed().as_millis(),
+        let token_seed = format!("{cache_key}_{}", t0.elapsed().as_nanos());
+        Self::build_remote_resolution(
+            proxy,
+            proxy_port,
+            &token_seed,
+            &formats,
+            prefer_opus,
+            video_id,
+            res_title,
+            res_artist,
+            res_source,
             method,
-        })
+            t0.elapsed().as_millis(),
+        )
+        .ok_or_else(|| "Sin formato de audio utilizable".into())
     }
 
     /// Busca fuentes alternativas candidatas (YTM Canciones Oficiales + YTM General + YouTube Web)
@@ -808,14 +1100,28 @@ impl YouTubeEngine {
         Err(format!("No se encontró coincidencia fiable para \"{} - {}\"", track.title, track.artist))
     }
 
+    /// Sondeo para el autodiagnóstico interno: comprueba si Innertube devuelve Opus y/o AAC alcanzables (HTTP 206).
+    pub async fn probe_audio_formats(&self, video_id: &str) -> Result<(bool, bool, u128), String> {
+        let t0 = Instant::now();
+        let fmts = self.extract_via_innertube_fast(video_id, cfg!(target_os = "linux")).await?;
+        Ok((fmts.opus.is_some(), fmts.aac.is_some(), t0.elapsed().as_millis()))
+    }
+
     /// Extracción ultrarrápida directa en Rust vía Innertube VISIONOS (~90-180 ms, HTTP 206 completo).
+    /// Extrae simultáneamente Opus/WebM (ideal para Linux WebKitGTK) y AAC-LC/MP4 (ideal para Windows WebView2).
     /// Si el token visitorData fue rate-limited o la URL devuelve 403, rota visitorData automáticamente y reintenta 1 vez.
-    async fn extract_via_innertube_fast(&self, video_id: &str) -> Result<String, String> {
+    async fn extract_via_innertube_fast(
+        &self,
+        video_id: &str,
+        prefer_opus: bool,
+    ) -> Result<ExtractedFormats, String> {
         let vid1 = self.get_visitor_id(false).await.unwrap_or_default();
         match self.extract_via_innertube_once(video_id, &vid1).await {
-            Ok(url) => {
-                if self.check_reachable(&url, true).await {
-                    return Ok(url);
+            Ok(fmts) => {
+                if let Some((primary, _)) = fmts.pick(prefer_opus) {
+                    if self.check_reachable(&primary.url, true).await {
+                        return Ok(fmts);
+                    }
                 }
             }
             Err(e) if e.starts_with("UNPLAYABLE:") => return Err(e),
@@ -825,15 +1131,20 @@ impl YouTubeEngine {
         // Auto-recuperación: invalidar visitorData agotado, obtener uno fresco y reintentar 1 vez (~120 ms)
         self.invalidate_visitor_id();
         let vid2 = self.get_visitor_id(true).await.unwrap_or_default();
-        let url2 = self.extract_via_innertube_once(video_id, &vid2).await?;
-        if self.check_reachable(&url2, true).await {
-            Ok(url2)
-        } else {
-            Err("VISIONOS devolvió URL rechazada (HTTP 403) tras rotar visitorData".into())
+        let fmts2 = self.extract_via_innertube_once(video_id, &vid2).await?;
+        if let Some((primary, _)) = fmts2.pick(prefer_opus) {
+            if self.check_reachable(&primary.url, true).await {
+                return Ok(fmts2);
+            }
         }
+        Err("VISIONOS devolvió URL rechazada (HTTP 403) tras rotar visitorData".into())
     }
 
-    async fn extract_via_innertube_once(&self, video_id: &str, visitor_id: &str) -> Result<String, String> {
+    async fn extract_via_innertube_once(
+        &self,
+        video_id: &str,
+        visitor_id: &str,
+    ) -> Result<ExtractedFormats, String> {
         let vision_ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
         let body = json!({
             "context": {
@@ -902,13 +1213,13 @@ impl YouTubeEngine {
             .pointer("/streamingData/adaptiveFormats")
             .and_then(|v| v.as_array())
         {
-            let mut best_audio: Option<(u64, String)> = None;
+            let mut best_aac: Option<(u64, ExtractedAudio)> = None;
+            let mut best_opus: Option<(u64, ExtractedAudio)> = None;
             for f in formats {
                 let mime = f.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
                 if !mime.starts_with("audio/") {
                     continue;
                 }
-                // Aceptar únicamente codecs nativos de WebView2/Chromium (AAC-LC itag 140 y Opus itag 251)
                 let is_aac_lc = mime.contains("mp4a.40.2");
                 let is_opus = mime.contains("opus");
                 if !is_aac_lc && !is_opus {
@@ -921,14 +1232,32 @@ impl YouTubeEngine {
                     continue;
                 }
                 let bitrate = f.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0);
-                let bonus = if is_aac_lc { 120_000 } else { 40_000 };
-                let score = bitrate + bonus;
-                if best_audio.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-                    best_audio = Some((score, url.to_string()));
+                if is_aac_lc && best_aac.as_ref().map(|(b, _)| bitrate > *b).unwrap_or(true) {
+                    best_aac = Some((
+                        bitrate,
+                        ExtractedAudio {
+                            url: url.to_string(),
+                            mime_type: "audio/mp4".to_string(),
+                            codec: "aac".to_string(),
+                        },
+                    ));
+                } else if is_opus && best_opus.as_ref().map(|(b, _)| bitrate > *b).unwrap_or(true) {
+                    best_opus = Some((
+                        bitrate,
+                        ExtractedAudio {
+                            url: url.to_string(),
+                            mime_type: "audio/webm".to_string(),
+                            codec: "opus".to_string(),
+                        },
+                    ));
                 }
             }
-            if let Some((_, url)) = best_audio {
-                return Ok(url);
+            let extracted = ExtractedFormats {
+                aac: best_aac.map(|(_, a)| a),
+                opus: best_opus.map(|(_, o)| o),
+            };
+            if extracted.has_any() {
+                return Ok(extracted);
             }
         }
         let reason = data
@@ -990,12 +1319,16 @@ impl YouTubeEngine {
         scored.into_iter().map(|(_, t)| t).collect()
     }
 
-    async fn extract_via_ytdlp(&self, video_id: &str) -> Result<String, String> {
+    async fn extract_via_ytdlp(&self, video_id: &str, prefer_opus: bool) -> Result<ExtractedAudio, String> {
         let bin = self
             .find_ytdlp_binary()
             .ok_or_else(|| "No se encontró yt-dlp".to_string())?;
         let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
-        let fmt = "bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio";
+        let fmt = if prefer_opus {
+            "bestaudio[ext=webm][protocol=https]/bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/bestaudio"
+        } else {
+            "bestaudio[ext=m4a][protocol=https]/bestaudio[ext=webm][protocol=https]/bestaudio[protocol=https]/bestaudio"
+        };
 
         let attempts: Vec<Vec<&str>> = vec![
             vec!["-g", "--force-ipv4", "-f", fmt, "--no-warnings", "--no-playlist", "--no-check-certificates", &watch_url],
@@ -1014,7 +1347,12 @@ impl YouTubeEngine {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     if let Some(first) = stdout.lines().next().map(|s| s.trim()) {
                         if first.starts_with("http") && !first.contains(".m3u8") {
-                            return Ok(first.to_string());
+                            let is_webm = first.contains("mime=audio%2Fwebm") || first.contains("mime=audio/webm");
+                            return Ok(ExtractedAudio {
+                                url: first.to_string(),
+                                mime_type: if is_webm { "audio/webm".into() } else { "audio/mp4".into() },
+                                codec: if is_webm { "opus".into() } else { "aac".into() },
+                            });
                         }
                     }
                 }
@@ -1030,7 +1368,7 @@ impl YouTubeEngine {
         match self
             .client
             .get(url)
-            .header("Range", "bytes=0-")
+            .header("Range", "bytes=0-0")
             .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36")
             .timeout(Duration::from_secs(3))
             .send()
@@ -1608,7 +1946,7 @@ fn collect_ytm_items(
                     .and_then(|a| a.last())
                     .and_then(|t| t.get("url"))
                     .and_then(|u| u.as_str())
-                    .map(|u| u.replace("w60-h60", "w544-h544").replace("w120-h120", "w544-h544"));
+                    .map(upscale_ytm_thumb);
 
                 let vid = card
                     .pointer("/title/runs/0/navigationEndpoint/watchEndpoint/videoId")
@@ -1713,7 +2051,7 @@ fn collect_ytm_items(
                     .and_then(|a| a.last())
                     .and_then(|t| t.get("url"))
                     .and_then(|u| u.as_str())
-                    .map(|u| u.replace("w60-h60", "w544-h544").replace("w120-h120", "w544-h544"));
+                    .map(upscale_ytm_thumb);
 
                 let cols = item
                     .get("flexColumns")
@@ -1886,5 +2224,404 @@ fn collect_yt_web_videos(node: &Value, out: &mut Vec<Track>) {
             }
         }
         _ => {}
+    }
+}
+
+fn is_non_square_google_thumb(url_low: &str) -> bool {
+    if !url_low.contains("googleusercontent.com") && !url_low.contains("ggpht.com") {
+        return false;
+    }
+    if let Some(eq_idx) = url_low.rfind('=') {
+        let suffix = &url_low[eq_idx + 1..];
+        if let Some(rest) = suffix.strip_prefix('w') {
+            if let Some(dash_h) = rest.find("-h") {
+                let w_part = &rest[..dash_h];
+                let after_h = &rest[dash_h + 2..];
+                let h_len = after_h.chars().take_while(|c| c.is_ascii_digit()).count();
+                let h_part = &after_h[..h_len];
+                if !w_part.is_empty()
+                    && !h_part.is_empty()
+                    && w_part.chars().all(|c| c.is_ascii_digit())
+                    && w_part != h_part
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn is_youtube_video_thumb(cover: Option<&str>) -> bool {
+    let Some(u) = cover else {
+        return true;
+    };
+    let low = u.trim().to_lowercase();
+    low.is_empty()
+        || low.contains("ytimg.com")
+        || low.contains("img.youtube.com")
+        || is_non_square_google_thumb(&low)
+}
+
+fn upscale_ytm_thumb(url: &str) -> String {
+    if !url.contains("googleusercontent.com") {
+        return url.to_string();
+    }
+    if let Some(eq_idx) = url.rfind('=') {
+        let suffix = &url[eq_idx + 1..];
+        if suffix.starts_with('w') {
+            if let Some(dash_h) = suffix.find("-h") {
+                let w_part = &suffix[1..dash_h];
+                let after_h = &suffix[dash_h + 2..];
+                let h_len = after_h.chars().take_while(|c| c.is_ascii_digit()).count();
+                let h_part = &after_h[..h_len];
+                if !w_part.is_empty()
+                    && w_part.chars().all(|c| c.is_ascii_digit())
+                    && w_part == h_part
+                {
+                    let rest = &after_h[h_len..];
+                    return format!("{}=w544-h544{rest}", &url[..eq_idx]);
+                }
+            }
+        }
+    }
+    url.replace("w60-h60", "w544-h544")
+        .replace("w120-h120", "w544-h544")
+        .replace("w226-h226", "w544-h544")
+}
+
+fn score_search_display_rank(track: &Track, query: &str, orig_idx: usize, is_promoted: bool) -> i32 {
+    let mut score: i32 = 0;
+    if is_promoted {
+        score += 420;
+    }
+
+    let is_official_song = track.source.as_deref() == Some("YouTube Music")
+        && !is_youtube_video_thumb(track.cover.as_deref());
+    if is_official_song {
+        score += 95;
+    } else if is_youtube_video_thumb(track.cover.as_deref()) {
+        score -= 75;
+    }
+
+    let q_norm = norm_match_str(query);
+    let t_norm = norm_match_str(&track.title);
+    let a_norm = norm_match_str(&track.artist);
+    let combined = format!("{t_norm} {a_norm}");
+    let combined_words: Vec<&str> = combined.split_whitespace().collect();
+
+    if !q_norm.is_empty() {
+        if t_norm == q_norm || a_norm == q_norm {
+            score += 220;
+        } else if contains_word_phrase(&combined, &q_norm) {
+            score += 140;
+        }
+        let q_tokens: Vec<&str> = q_norm
+            .split_whitespace()
+            .filter(|w| w.chars().count() >= 2)
+            .collect();
+        if !q_tokens.is_empty() {
+            let mut exact_hits = 0i32;
+            let mut fuzzy_hits = 0i32;
+            for qt in &q_tokens {
+                if combined_words.iter().any(|w| w == qt) {
+                    exact_hits += 1;
+                } else if qt.chars().count() >= 3
+                    && combined_words.iter().any(|w| {
+                        w.starts_with(qt) || (w.chars().count() >= 2 && qt.starts_with(w))
+                    })
+                {
+                    fuzzy_hits += 1;
+                }
+            }
+            let total_hits = exact_hits + fuzzy_hits;
+            score += exact_hits * 42 + fuzzy_hits * 24;
+            if total_hits as usize * 2 >= q_tokens.len() && total_hits >= 2 {
+                score += 65;
+            }
+        }
+    }
+
+    score + (28i32 - (orig_idx as i32 * 2)).max(0)
+}
+
+fn build_cover_lookup_terms(clean_title: &str, clean_artist: &str, generic_artist: bool) -> (String, String, String) {
+    let ta_norm = norm_match_str(clean_artist);
+    let raw_tt = norm_match_str(&strip_edition_tags(clean_title));
+    let tt_base = if !generic_artist && !ta_norm.is_empty() {
+        strip_leading_artist_prefix(&raw_tt, &ta_norm, &ta_norm)
+    } else {
+        raw_tt
+    };
+    let query = if generic_artist || (!ta_norm.is_empty() && norm_match_str(clean_title).contains(&ta_norm)) {
+        clean_title.to_string()
+    } else {
+        format!("{clean_title} {clean_artist}")
+    };
+    (query, tt_base, ta_norm)
+}
+
+async fn lookup_official_cover_art(
+    client: &Client,
+    title: &str,
+    artist: &str,
+) -> Option<(String, Option<String>)> {
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return None;
+    }
+    let clean_artist = artist.trim();
+    let generic_artist = clean_artist.is_empty()
+        || clean_artist.eq_ignore_ascii_case("youtube music")
+        || clean_artist.eq_ignore_ascii_case("youtube");
+    let (query, tt_base, ta_norm) = build_cover_lookup_terms(clean_title, clean_artist, generic_artist);
+
+    // 1) Deezer oficial (500x500 cuadrado idéntico a Spotify/distribuidoras oficiales)
+    let dz_url = format!(
+        "https://api.deezer.com/search?q={}&limit=4",
+        urlencoding::encode(&query)
+    );
+    if let Ok(resp) = client
+        .get(&dz_url)
+        .header("User-Agent", "Mozilla/5.0 SolarHaze")
+        .timeout(Duration::from_millis(2600))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
+                    for item in arr {
+                        let it_title = item.get("title").and_then(|s| s.as_str()).unwrap_or("");
+                        let it_artist = item
+                            .pointer("/artist/name")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("");
+                        let ct_base = norm_match_str(&strip_edition_tags(it_title));
+                        let ca_norm = norm_match_str(it_artist);
+                        let title_ok = title_similarity_score(&ct_base, &ct_base, &tt_base)
+                            .map(|(pts, _)| pts >= 90)
+                            .unwrap_or(false);
+                        let artist_ok = generic_artist
+                            || ta_norm.is_empty()
+                            || ca_norm == ta_norm
+                            || ca_norm.contains(&ta_norm)
+                            || ta_norm.contains(&ca_norm);
+                        if title_ok && artist_ok {
+                            let cov = item
+                                .pointer("/album/cover_big")
+                                .or_else(|| item.pointer("/album/cover_xl"))
+                                .or_else(|| item.pointer("/album/cover_medium"))
+                                .and_then(|s| s.as_str())
+                                .filter(|s| s.starts_with("http"))
+                                .map(|s| s.to_string());
+                            let alb = item
+                                .pointer("/album/title")
+                                .and_then(|s| s.as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|s| s.trim().to_string());
+                            if let Some(c) = cov {
+                                return Some((c, alb));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Respaldo iTunes / Apple Music (600x600 cuadrado oficial)
+    let it_url = format!(
+        "https://itunes.apple.com/search?term={}&entity=song&limit=4",
+        urlencoding::encode(&query)
+    );
+    if let Ok(resp) = client
+        .get(&it_url)
+        .header("User-Agent", "Mozilla/5.0 SolarHaze")
+        .timeout(Duration::from_millis(2600))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                if let Some(arr) = v.get("results").and_then(|d| d.as_array()) {
+                    for item in arr {
+                        let it_title = item.get("trackName").and_then(|s| s.as_str()).unwrap_or("");
+                        let it_artist = item.get("artistName").and_then(|s| s.as_str()).unwrap_or("");
+                        let ct_base = norm_match_str(&strip_edition_tags(it_title));
+                        let ca_norm = norm_match_str(it_artist);
+                        let title_ok = title_similarity_score(&ct_base, &ct_base, &tt_base)
+                            .map(|(pts, _)| pts >= 90)
+                            .unwrap_or(false);
+                        let artist_ok = generic_artist
+                            || ta_norm.is_empty()
+                            || ca_norm == ta_norm
+                            || ca_norm.contains(&ta_norm)
+                            || ta_norm.contains(&ca_norm);
+                        if title_ok && artist_ok {
+                            if let Some(raw_art) = item.get("artworkUrl100").and_then(|s| s.as_str()) {
+                                if raw_art.starts_with("http") {
+                                    let hi = raw_art.replace("100x100bb", "600x600bb");
+                                    let alb = item
+                                        .get("collectionName")
+                                        .and_then(|s| s.as_str())
+                                        .filter(|s| !s.trim().is_empty())
+                                        .map(|s| s.trim().to_string());
+                                    return Some((hi, alb));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    fn mk_track(id: &str, title: &str, artist: &str, source: &str, cover: Option<&str>) -> Track {
+        Track {
+            id: id.into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: source.into(),
+            duration_seconds: 240.0,
+            cover: cover.map(|s| s.to_string()),
+            file_path: None,
+            folder_id: None,
+            is_online: true,
+            is_spotify: false,
+            is_download: false,
+            video_id: Some(id.into()),
+            source: Some(source.into()),
+            format: Some("STREAM".into()),
+            play_count: 0,
+            added_at: None,
+        }
+    }
+
+    #[test]
+    fn test_codec_preference_and_format_picking() {
+        assert!(should_prefer_opus(Some("opus")));
+        assert!(should_prefer_opus(Some("webm")));
+        assert!(!should_prefer_opus(Some("aac")));
+        assert!(!should_prefer_opus(Some("m4a")));
+
+        let both = ExtractedFormats {
+            aac: Some(ExtractedAudio {
+                url: "https://example.com/aac".into(),
+                mime_type: "audio/mp4".into(),
+                codec: "aac".into(),
+            }),
+            opus: Some(ExtractedAudio {
+                url: "https://example.com/opus".into(),
+                mime_type: "audio/webm".into(),
+                codec: "opus".into(),
+            }),
+        };
+
+        let (p_linux, fb_linux) = both.pick(true).expect("opus pick");
+        assert_eq!(p_linux.codec, "opus");
+        assert_eq!(fb_linux.unwrap().codec, "aac");
+
+        let (p_win, fb_win) = both.pick(false).expect("aac pick");
+        assert_eq!(p_win.codec, "aac");
+        assert_eq!(fb_win.unwrap().codec, "opus");
+
+        let only_opus = ExtractedFormats {
+            aac: None,
+            opus: both.opus.clone(),
+        };
+        let (p_only, fb_only) = only_opus.pick(false).expect("fallback to opus");
+        assert_eq!(p_only.codec, "opus");
+        assert!(fb_only.is_none());
+    }
+
+    #[test]
+    fn test_youtube_thumb_detection_and_upscale() {
+        assert!(is_youtube_video_thumb(None));
+        assert!(is_youtube_video_thumb(Some("")));
+        assert!(is_youtube_video_thumb(Some(
+            "https://i.ytimg.com/vi/bVFYuCNgM2w/hqdefault.jpg"
+        )));
+        assert!(is_youtube_video_thumb(Some(
+            "https://img.youtube.com/vi/abc12345678/0.jpg"
+        )));
+        assert!(is_youtube_video_thumb(Some(
+            "https://lh3.googleusercontent.com/video_frame=w226-h127-l90-rj"
+        )));
+        assert!(!is_youtube_video_thumb(Some(
+            "https://yt3.googleusercontent.com/abc=w544-h544-l90-rj"
+        )));
+
+        let (q_dedup, tt_stripped, _) = build_cover_lookup_terms(
+            "TV Girl - Louise (Official Music Video)",
+            "TV Girl",
+            false,
+        );
+        assert_eq!(q_dedup, "TV Girl - Louise (Official Music Video)");
+        assert_eq!(tt_stripped, "louise");
+        assert!(!is_youtube_video_thumb(Some(
+            "https://i.scdn.co/image/ab67616d0000b273c3c94872e83c02b3617e2725"
+        )));
+        assert!(!is_youtube_video_thumb(Some(
+            "https://cdn-images.dzcdn.net/images/cover/ae8f/500x500.jpg"
+        )));
+
+        assert_eq!(
+            upscale_ytm_thumb("https://yt3.googleusercontent.com/xyz=w120-h120-l90-rj"),
+            "https://yt3.googleusercontent.com/xyz=w544-h544-l90-rj"
+        );
+        assert_eq!(
+            upscale_ytm_thumb("https://lh3.googleusercontent.com/xyz=w48-h48-p-l90-rj"),
+            "https://lh3.googleusercontent.com/xyz=w544-h544-p-l90-rj"
+        );
+        assert_eq!(
+            upscale_ytm_thumb("https://i.ytimg.com/vi/bVFYuCNgM2w/hqdefault.jpg"),
+            "https://i.ytimg.com/vi/bVFYuCNgM2w/hqdefault.jpg"
+        );
+    }
+
+    #[test]
+    fn test_search_ranking_promotes_official_album_over_yt_video() {
+        let query = "Hold me baby kiss kis kiss do do dos";
+        let official = mk_track(
+            "gGZ_zZsije8",
+            "Hold me baby,kiss！kiss！kiss！",
+            "THE DO DO DO's",
+            "YouTube Music",
+            Some("https://yt3.googleusercontent.com/mJJk=w544-h544-l90-rj"),
+        );
+        let yt_video = mk_track(
+            "bVFYuCNgM2w",
+            "Hold me baby,kiss!kiss!kiss!",
+            "THE DO DO DO's",
+            "YouTube Video",
+            Some("https://i.ytimg.com/vi/bVFYuCNgM2w/hqdefault.jpg"),
+        );
+        let kiss_noise = mk_track(
+            "12fJAnaif34",
+            "I Was Made For Lovin' You",
+            "Kiss",
+            "YouTube Music",
+            Some("https://yt3.googleusercontent.com/Obg=w544-h544-l90-rj"),
+        );
+
+        let s_official = score_search_display_rank(&official, query, 5, false);
+        let s_video = score_search_display_rank(&yt_video, query, 0, false);
+        let s_kiss = score_search_display_rank(&kiss_noise, query, 0, false);
+        assert!(
+            s_official > s_video,
+            "Official Art Track ({s_official}) must outrank YouTube Video ({s_video})"
+        );
+        assert!(
+            s_official > s_kiss,
+            "Exact match ({s_official}) must outrank partial Kiss noise ({s_kiss})"
+        );
     }
 }

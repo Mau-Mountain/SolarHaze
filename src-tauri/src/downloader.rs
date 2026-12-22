@@ -368,8 +368,10 @@ pub async fn download_track_offline(
         }
     }
 
-    // 2. Resolver stream directo (priorizando AAC-LC .m4a de YouTube)
-    let resolved = yt.resolve_stream(db, proxy, proxy_port, track, false).await?;
+    // 2. Resolver stream directo (priorizando AAC-LC .m4a para incrustar carátula y letras con lofty en Windows y Linux)
+    let resolved = yt
+        .resolve_stream_with_codec(db, proxy, proxy_port, track, false, Some("aac"))
+        .await?;
     let raw_url = resolved
         .raw_url
         .ok_or_else(|| "La pista ya es local o no tiene stream remoto".to_string())?;
@@ -474,7 +476,10 @@ mod tests {
             };
 
             let t0 = Instant::now();
-            let resolved = yt.resolve_stream(&db, &proxy, port, &track, true).await.expect("resolve");
+            let resolved = yt
+                .resolve_stream_with_codec(&db, &proxy, port, &track, true, Some("aac"))
+                .await
+                .expect("resolve");
             let raw_url = resolved.raw_url.expect("raw_url");
             let t1 = Instant::now();
             let (audio_res, cover_res, lyr_res) = tokio::join!(

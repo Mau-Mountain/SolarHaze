@@ -16,7 +16,7 @@ import {
 } from './SolarIcons'
 
 function formatTime(sec) {
-  if (!sec || isNaN(sec) || sec < 0) return '0:00'
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00'
   const m = Math.floor(sec / 60)
   const s = Math.floor(sec % 60)
   return `${m}:${s < 10 ? '0' : ''}${s}`
@@ -74,7 +74,7 @@ export default function FloatingMiniPlayer({
 
   const seekFromClientX = (clientX) => {
     const bar = scrubberRef.current
-    if (!bar || !duration) return
+    if (!bar || !Number.isFinite(duration) || duration <= 0) return
     const rect = bar.getBoundingClientRect()
     const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width))
     onSeek(pct * duration)
@@ -88,7 +88,7 @@ export default function FloatingMiniPlayer({
     onVolumeChange(pct)
   }
 
-  const pct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
+  const pct = Number.isFinite(duration) && duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0
   const volPct = Math.round(Math.max(0, Math.min(1, volume)) * 100)
   const translateActive = translationMode !== 'off'
 
@@ -97,10 +97,10 @@ export default function FloatingMiniPlayer({
       ref={capsuleRef}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
-      className="sh-liquid-capsule h-[70px] w-full shrink-0 px-[20px] flex items-center justify-between gap-3 relative z-40"
+      className="sh-liquid-capsule h-[70px] w-full shrink-0 px-[20px] grid grid-cols-[minmax(0,1fr)_minmax(250px,min(38vw,460px))_minmax(0,1fr)] items-center gap-3 relative z-40"
     >
-      {/* Izquierda (27%): Carátula circular 44px + Título + Artista + Corazón y Descarga */}
-      <div className="flex items-center gap-3 w-[27%] min-w-0">
+      {/* Izquierda (1fr simétrica): Carátula circular 44px + Título + Artista + Corazón y Descarga */}
+      <div className="flex items-center gap-3 min-w-0 w-full justify-self-start">
         {track ? (
           <>
             <div
@@ -159,8 +159,8 @@ export default function FloatingMiniPlayer({
         )}
       </div>
 
-      {/* Centro (40%): Controles limpios + Orbe coral 36px + Barra líquida adaptativa */}
-      <div className="flex flex-col items-center justify-center w-[40%] gap-1">
+      {/* Centro (exactamente centrado al 50% en cualquier resolución): Controles limpios + Orbe coral 36px + Barra líquida */}
+      <div className="flex flex-col items-center justify-center w-full justify-self-center gap-1">
         <div className="flex items-center gap-4">
           <button
             type="button"
@@ -241,16 +241,16 @@ export default function FloatingMiniPlayer({
         </div>
       </div>
 
-      {/* Derecha (33%): Letras + Traducir ES + Teléfono Móvil (QR) + Volumen (100% SVG, exacto a Propuesta 01) */}
-      <div className="flex items-center justify-end gap-2 w-[33%] text-[12px]">
+      {/* Derecha (1fr simétrica): Letras + Traducir + Teléfono Móvil (QR) + Volumen */}
+      <div className="flex items-center justify-end gap-1.5 xl:gap-2 min-w-0 w-full justify-self-end text-[12px]">
         <button
           type="button"
           onClick={onOpenLyrics}
           title={t('mp_lyrics_title')}
-          className="h-[30px] px-2.5 rounded-full bg-white/[0.11] hover:bg-white/[0.22] border border-white/25 text-white/92 hover:text-white font-semibold cursor-pointer transition-colors flex items-center gap-1.5"
+          className="h-[30px] px-2 xl:px-2.5 rounded-full bg-white/[0.11] hover:bg-white/[0.22] border border-white/25 text-white/92 hover:text-white font-semibold cursor-pointer transition-colors flex items-center gap-1.5 shrink-0"
         >
           <LyricsLinesIcon size={14} />
-          <span>{t('mp_lyrics_btn')}</span>
+          <span className="hidden xl:inline">{t('mp_lyrics_btn')}</span>
         </button>
 
         <button
@@ -261,7 +261,7 @@ export default function FloatingMiniPlayer({
               ? t('mp_translate_on', { lang: targetLangName })
               : t('mp_translate_off', { lang: targetLangName })
           }
-          className={`h-[30px] px-2.5 rounded-full border font-bold cursor-pointer transition-all flex items-center gap-1.5 ${
+          className={`h-[30px] px-2 xl:px-2.5 rounded-full border font-bold cursor-pointer transition-all flex items-center gap-1.5 shrink-0 ${
             translateActive
               ? 'sh-nav-active border-white/80'
               : 'bg-white/[0.11] hover:bg-white/[0.22] border-white/25 text-white/90 hover:text-white'
@@ -280,7 +280,7 @@ export default function FloatingMiniPlayer({
               : t('mp_mobile_idle')
           }
           aria-label={t('mp_mobile_aria')}
-          className={`relative w-[30px] h-[30px] rounded-full border flex items-center justify-center cursor-pointer transition-all ${
+          className={`relative w-[30px] h-[30px] rounded-full border flex items-center justify-center cursor-pointer transition-all shrink-0 ${
             mobileRunning
               ? 'bg-sky-400/28 border-sky-300/70 text-white shadow-[0_0_12px_rgba(56,189,248,0.45)]'
               : 'bg-white/[0.11] hover:bg-white/[0.22] border-white/25 text-white/88 hover:text-white'
@@ -296,7 +296,7 @@ export default function FloatingMiniPlayer({
           type="button"
           onClick={() => onVolumeChange(volume > 0 ? 0 : 0.5)}
           title={t('mp_mute_toggle')}
-          className="p-1 text-white/85 hover:text-white bg-transparent border-none cursor-pointer"
+          className="p-1 text-white/85 hover:text-white bg-transparent border-none cursor-pointer shrink-0"
         >
           <VolumeIcon muted={volume === 0} size={16} />
         </button>
@@ -318,7 +318,7 @@ export default function FloatingMiniPlayer({
           }}
           onPointerCancel={() => setVolDragging(false)}
           onLostPointerCapture={() => setVolDragging(false)}
-          className="w-[74px] h-5 flex items-center cursor-pointer group"
+          className="w-[62px] xl:w-[74px] h-5 flex items-center cursor-pointer group shrink-0"
           title={t('mp_volume', { pct: volPct })}
         >
           <div className="w-full h-[5px] group-hover:h-[7px] transition-all rounded-full bg-white/22 overflow-hidden">

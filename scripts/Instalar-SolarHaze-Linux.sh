@@ -129,6 +129,21 @@ if ! ldconfig -p 2>/dev/null | grep -q "libfuse\.so\.2"; then
   echo "  sudo apt update && sudo apt install -y libfuse2"
 fi
 
+# Verificar codecs GStreamer para reproducción fluida en WebKitGTK (Opus/WebM + AAC/MP4)
+if command -v dpkg >/dev/null 2>&1; then
+  MISSING_GST=""
+  for pkg in gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav; do
+    if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+      MISSING_GST="$MISSING_GST $pkg"
+    fi
+  done
+  if [ -n "$MISSING_GST" ]; then
+    echo ""
+    echo "Recomendación de audio: instala estos codecs GStreamer para máxima compatibilidad:"
+    echo "  sudo apt update && sudo apt install -y$MISSING_GST ffmpeg"
+  fi
+fi
+
 echo ""
 echo "¡Listo! SolarHaze quedó instalado en $TARGET_APPIMAGE"
 echo "Búscalo en el menú Multimedia o haz doble clic en SolarHaze en tu Escritorio."

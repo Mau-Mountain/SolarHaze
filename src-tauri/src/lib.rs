@@ -1,4 +1,5 @@
 mod db;
+mod diagnostics;
 mod discord_rpc;
 mod downloader;
 mod logger;
@@ -23,7 +24,7 @@ use crate::mobile_server::MobileServerController;
 use crate::models::{
     AppUpdateInfo, ArtistProfile, DiscordPlaybackPayload, DiscordRpcConfig, DiscordRpcStatus,
     DiscoverWeeklyResponse, FolderInfo, LyricsLine, LyricsResponse, MobileDesktopState,
-    MobileServerStatus, SearchBundle, StreamResolution, SystemMetrics, Track,
+    MobileServerStatus, SearchBundle, SelfDiagnosticsReport, StreamResolution, SystemMetrics, Track,
     TranslatedLyricsResponse, UserPreferences,
 };
 use crate::stream_proxy::ProxyState;
@@ -184,13 +185,22 @@ async fn resolve_track_stream(
     state: State<'_, AppState>,
     track: Track,
     force_fresh: bool,
+    preferred_codec: Option<String>,
 ) -> Result<StreamResolution, String> {
     match state
         .yt
-        .resolve_stream(&state.db, &state.proxy, state.proxy_port, &track, force_fresh)
+        .resolve_stream_with_codec(
+            &state.db,
+            &state.proxy,
+            state.proxy_port,
+            &track,
+            force_fresh,
+            preferred_codec.as_deref(),
+        )
         .await
     {
         Ok(res) => {
+            let codec_tag = res.codec.as_deref().unwrap_or("auto");
             if res.method.contains("rescue") {
                 state.logger.warn(
                     "stream",
@@ -201,7 +211,7 @@ async fn resolve_track_stream(
                         res.video_id.as_deref().unwrap_or("?"),
                         res.elapsed_ms
                     ),
-                    Some(format!("Método: {}", res.method)),
+                    Some(format!("Método: {} | Codec: {}", res.method, codec_tag)),
                 );
             } else if res.method.contains("yt-dlp") {
                 state.logger.warn(
@@ -210,14 +220,14 @@ async fn resolve_track_stream(
                         "Respaldo lento yt-dlp usado en \"{}\" - {} ({} ms)",
                         track.title, track.artist, res.elapsed_ms
                     ),
-                    Some(format!("Método: {}", res.method)),
+                    Some(format!("Método: {} | Codec: {}", res.method, codec_tag)),
                 );
             } else {
                 state.logger.info(
                     "stream",
                     &format!(
-                        "\"{}\" - {} -> {} ({} ms)",
-                        track.title, track.artist, res.method, res.elapsed_ms
+                        "\"{}\" - {} -> {} [{}] ({} ms)",
+                        track.title, track.artist, res.method, codec_tag, res.elapsed_ms
                     ),
                 );
             }
@@ -578,6 +588,20 @@ async fn log_frontend_event(
 }
 
 #[tauri::command]
+async fn run_self_diagnostics(state: State<'_, AppState>) -> Result<SelfDiagnosticsReport, String> {
+    let report = diagnostics::run_self_diagnostics(&state.db, &state.yt, state.proxy_port).await;
+    state.logger.info(
+        "diagnostics",
+        &format!(
+            "Autodiagnóstico completado ({}, {} comprobaciones)",
+            report.overall_status.to_uppercase(),
+            report.checks.len()
+        ),
+    );
+    Ok(report)
+}
+
+#[tauri::command]
 async fn import_aura_favorites(state: State<'_, AppState>) -> Result<usize, String> {
     let db = state.db.clone();
     let count = tokio::task::spawn_blocking(move || db.import_aura_favorites_readonly())
@@ -742,6 +766,7 @@ pub fn run() {
     }
 
     let logger = Arc::new(DiagLogger::new(&db.data_dir));
+    proxy.set_logger(logger.clone());
     // Registrar cualquier panic interno en el archivo de diagnóstico antes de salir
     let panic_logger = logger.clone();
     std::panic::set_hook(Box::new(move |info| {
@@ -836,6 +861,7 @@ pub fn run() {
             clear_error_logs,
             get_log_file_path,
             log_frontend_event,
+            run_self_diagnostics,
             import_aura_favorites,
         ])
         .build(tauri::generate_context!())
@@ -1134,6 +1160,104 @@ mod tests {
                     );
                 }
             }
+        });
+    }
+
+    #[test]
+    fn test_official_cover_promotion_and_multicodec_proxy() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let db = Database::open_in_memory().expect("mem db");
+            let client = Client::builder().build().unwrap();
+            let (port, proxy) = stream_proxy::start_local_audio_server(db.covers_dir.clone(), client.clone())
+                .await
+                .expect("proxy");
+            let yt = YouTubeEngine::new(client.clone());
+
+            // 1. Proxy /health check
+            let health = client
+                .get(format!("http://127.0.0.1:{port}/health"))
+                .send()
+                .await
+                .expect("health req");
+            assert!(health.status().is_success());
+
+            // 2. Búsqueda con error de tipeo ("Hold me baby kiss kis kiss do do dos")
+            // Debe promover la canción oficial de estudio (THE DO DO DO's - MIRACLE) con carátula cuadrada oficial (NO ytimg.com)
+            let (songs, _, _) = yt
+                .search_music("Hold me baby kiss kis kiss do do dos")
+                .await
+                .expect("search_music");
+            assert!(!songs.is_empty(), "Debe devolver resultados");
+            let first = &songs[0];
+            println!(
+                "[COVER TEST] #1 => {} - {} | album={} | src={:?} | cover={:?}",
+                first.title, first.artist, first.album, first.source, first.cover
+            );
+            assert!(
+                first.title.to_lowercase().contains("hold me baby"),
+                "El resultado #1 debe ser Hold me baby, llegó: {}",
+                first.title
+            );
+            assert!(
+                !youtube::is_youtube_video_thumb(first.cover.as_deref()),
+                "La carátula #1 NO puede ser una miniatura de YouTube (ytimg.com): {:?}",
+                first.cover
+            );
+            assert_eq!(
+                first.source.as_deref(),
+                Some("YouTube Music"),
+                "Debe promover la canción oficial de estudio"
+            );
+
+            // 3. Resolución multi-codec (Opus/WebM preferido para Linux + AAC/MP4 fallback)
+            let res_opus = yt
+                .resolve_stream_with_codec(&db, &proxy, port, first, true, Some("opus"))
+                .await
+                .expect("resolve opus");
+            println!(
+                "[CODEC TEST] primary={:?}/{:?} fallback={:?}/{:?} url={}",
+                res_opus.codec, res_opus.mime_type, res_opus.fallback_codec, res_opus.fallback_mime_type, res_opus.audio_url
+            );
+            assert_eq!(res_opus.codec.as_deref(), Some("opus"));
+            assert_eq!(res_opus.mime_type.as_deref(), Some("audio/webm"));
+            assert!(res_opus.fallback_audio_url.is_some(), "Debe incluir URL fallback AAC");
+            assert_eq!(res_opus.fallback_codec.as_deref(), Some("aac"));
+
+            // Probar HEAD y Range sobre el proxy local (simula WebKitGTK / GStreamer souphttpsrc)
+            let head_resp = client.head(&res_opus.audio_url).send().await.expect("HEAD primary");
+            assert!(head_resp.status().is_success(), "HEAD debe responder 200, llegó {}", head_resp.status());
+            assert_eq!(
+                head_resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
+                Some("audio/webm")
+            );
+            assert_eq!(
+                head_resp.headers().get("accept-ranges").and_then(|v| v.to_str().ok()),
+                Some("bytes")
+            );
+
+            let range_resp = client
+                .get(&res_opus.audio_url)
+                .header("Range", "bytes=0-1023")
+                .send()
+                .await
+                .expect("Range primary");
+            assert!(range_resp.status().as_u16() == 206 || range_resp.status().is_success());
+
+            // Cambiar a AAC desde caché RAM (0 ms, sin re-consultar a YouTube)
+            let res_aac = yt
+                .resolve_stream_with_codec(&db, &proxy, port, first, false, Some("aac"))
+                .await
+                .expect("resolve aac");
+            assert_eq!(res_aac.codec.as_deref(), Some("aac"));
+            assert_eq!(res_aac.mime_type.as_deref(), Some("audio/mp4"));
+
+            // 4. Autodiagnóstico completo
+            let diag = diagnostics::run_self_diagnostics(&db, &yt, port).await;
+            println!("[DIAG TEST] overall={} checks={}", diag.overall_status, diag.checks.len());
+            assert!(diag.checks.len() >= 6);
+            assert!(diag.checks.iter().any(|c| c.id == "proxy_health" && c.status == "ok"));
+            assert!(diag.checks.iter().any(|c| c.id == "stream_extract" && c.status == "ok"));
         });
     }
 }

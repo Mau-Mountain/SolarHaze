@@ -28,8 +28,8 @@ export const solarApi = {
   getDownloads: () => tauriInvoke('get_downloads'),
   recordPlay: (track) => tauriInvoke('record_play', { track }),
   searchHybrid: (query) => tauriInvoke('search_hybrid', { query }),
-  resolveTrackStream: (track, forceFresh = false) =>
-    tauriInvoke('resolve_track_stream', { track, forceFresh }),
+  resolveTrackStream: (track, forceFresh = false, preferredCodec = null) =>
+    tauriInvoke('resolve_track_stream', { track, forceFresh, preferredCodec }),
   prefetchTracks: (tracks) => tauriInvoke('prefetch_tracks', { tracks }),
   searchTrackSources: (track) => tauriInvoke('search_track_sources', { track }),
   setTrackSource: (track, chosen) => tauriInvoke('set_track_source', { track, chosen }),
@@ -73,6 +73,7 @@ export const solarApi = {
   getLogFilePath: () => tauriInvoke('get_log_file_path'),
   logFrontendEvent: (level, module, message, details = null) =>
     tauriInvoke('log_frontend_event', { level, module, message, details }).catch(() => {}),
+  runSelfDiagnostics: () => tauriInvoke('run_self_diagnostics'),
   importAuraFavorites: () => tauriInvoke('import_aura_favorites'),
   openExternalUrl: (url) => {
     if (!url) return

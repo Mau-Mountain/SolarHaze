@@ -5,7 +5,7 @@ import { useI18n } from '../i18n'
 const PAGE_SIZE = 10
 
 function formatTime(sec) {
-  if (!sec || isNaN(sec) || sec <= 0) return '--:--'
+  if (!Number.isFinite(sec) || sec <= 0) return '--:--'
   const m = Math.floor(sec / 60)
   const s = Math.floor(sec % 60)
   return `${m}:${s < 10 ? '0' : ''}${s}`

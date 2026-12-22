@@ -6,8 +6,8 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   SettingsGearIcon,
-  RefreshIcon,
   DownloadIcon,
+  BellIcon,
   FilterLinesIcon,
   CloseIcon,
   WinMinimizeIcon,
@@ -90,12 +90,12 @@ export default function TopPillBar({
   onSearchChange,
   onSearchSubmit,
   isPlaying,
-  onRefreshApp,
-  isRefreshing = false,
   updateInfo = null,
+  updateNoticeOpen = false,
   updateProgress = null,
   isUpdatingApp = false,
-  onTriggerUpdate
+  onTriggerUpdate,
+  onOpenUpdateNotice
 }) {
   const { t } = useI18n()
   const searchRef = useRef(null)
@@ -128,7 +128,7 @@ export default function TopPillBar({
     <header
       data-tauri-drag-region
       onDoubleClick={handleDoubleClick}
-      className="sh-drag h-[46px] shrink-0 grid grid-cols-[1fr_auto_1fr] items-center gap-3 relative z-40"
+      className="sh-drag h-[46px] shrink-0 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 relative z-40"
     >
       {/* Izquierda: Emblema SolarHaze + Flechas Atrás / Adelante */}
       <div className="sh-no-drag flex items-center gap-2 justify-self-start">
@@ -180,7 +180,7 @@ export default function TopPillBar({
             e.preventDefault()
             onSearchSubmit?.(searchQuery)
           }}
-          className="sh-liquid-capsule w-[min(450px,38vw)] h-[38px] px-4 flex items-center gap-2.5"
+          className="sh-liquid-capsule w-[clamp(210px,30vw,450px)] h-[38px] px-4 flex items-center gap-2.5"
         >
           <SearchIcon size={15} />
           <input
@@ -212,52 +212,49 @@ export default function TopPillBar({
         </form>
       </div>
 
-      {/* Derecha: Pill Actualizar Programa (si hay nueva release) + Refrescar (↻) + Ajustes */}
+      {/* Derecha: Notificación de nueva actualización (solo si el aviso flotante está cerrado) + Ajustes */}
       <div className="sh-no-drag flex items-center gap-2 justify-self-end mr-[136px]">
-        {(updateInfo?.update_available || isUpdatingApp) && (
+        {(updateInfo?.update_available || isUpdatingApp) && !updateNoticeOpen && (
           <button
             type="button"
-            disabled={isUpdatingApp}
-            onClick={() => onTriggerUpdate?.()}
+            disabled={isUpdatingApp && !onOpenUpdateNotice}
+            onClick={() => (onOpenUpdateNotice ? onOpenUpdateNotice() : onTriggerUpdate?.())}
             title={
               isUpdatingApp
                 ? updateProgress?.message || t('update_pill_title_busy')
                 : t('update_pill_title_ready', { version: updateInfo.latest_version })
             }
-            className="h-[34px] px-3 rounded-full flex items-center gap-1.5 text-[11.5px] font-extrabold text-white cursor-pointer transition-all border border-emerald-300/55 bg-emerald-500/25 hover:bg-emerald-500/40 shadow-[0_0_16px_rgba(52,211,153,0.35)] disabled:opacity-80"
+            className="h-[34px] px-2.5 lg:px-3 rounded-full flex items-center gap-1.5 text-[11px] lg:text-[11.5px] font-extrabold text-white cursor-pointer transition-all border border-emerald-300/60 bg-emerald-500/28 hover:bg-emerald-500/42 shadow-[0_0_16px_rgba(52,211,153,0.35)] disabled:opacity-80 shrink-0"
           >
-            <DownloadIcon size={13} spinning={isUpdatingApp} />
+            {isUpdatingApp ? (
+              <DownloadIcon size={13} spinning />
+            ) : (
+              <span className="relative inline-flex items-center">
+                <BellIcon size={13} />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-ping absolute -top-0.5 -right-0.5" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 absolute -top-0.5 -right-0.5" />
+              </span>
+            )}
             <span className="whitespace-nowrap">
-              {isUpdatingApp
-                ? updateProgress?.stage === 'downloading'
+              {isUpdatingApp ? (
+                updateProgress?.stage === 'downloading'
                   ? t('update_pill_downloading', { pct: Math.round(updateProgress.percent || 0) })
                   : t('update_pill_installing')
-                : t('update_pill_available', { version: updateInfo.latest_version })}
+              ) : (
+                <>
+                  <span className="hidden lg:inline">{t('update_pill_available', { version: updateInfo.latest_version })}</span>
+                  <span className="lg:hidden">v{updateInfo.latest_version}</span>
+                </>
+              )}
             </span>
           </button>
         )}
         <button
           type="button"
-          disabled={isRefreshing}
-          onClick={(e) => onRefreshApp?.(e)}
-          title={t('refresh_title')}
-          aria-label={t('refresh_aria')}
-          className={`w-[34px] h-[34px] rounded-full flex items-center justify-center border cursor-pointer transition-all disabled:opacity-65 ${
-            isRefreshing
-              ? 'sh-nav-active border-white/80'
-              : 'bg-white/[0.12] hover:bg-white/[0.22] border-white/28 text-white/90 hover:text-white'
-          }`}
-        >
-          <span className={isRefreshing ? 'inline-flex animate-spin' : 'inline-flex'}>
-            <RefreshIcon size={15} />
-          </span>
-        </button>
-        <button
-          type="button"
           onClick={onOpenSettings}
           title={t('settings_title')}
           aria-label={t('settings_aria')}
-          className={`w-[34px] h-[34px] rounded-full flex items-center justify-center border cursor-pointer transition-all ${
+          className={`relative w-[34px] h-[34px] rounded-full flex items-center justify-center border cursor-pointer transition-all ${
             isSettings
               ? 'sh-nav-active border-white/80'
               : 'bg-white/[0.12] hover:bg-white/[0.22] border-white/28 text-white/90 hover:text-white'

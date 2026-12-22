@@ -15,7 +15,8 @@ import FloatingMiniPlayer from './components/FloatingMiniPlayer'
 import FullscreenMirage from './components/FullscreenMirage'
 import MobileConnectModal from './components/MobileConnectModal'
 import DiscordSettingsCard from './components/DiscordSettingsCard'
-import { HeartIcon, RefreshIcon, PlusIcon, DownloadIcon, CheckIcon } from './components/SolarIcons'
+import DiagnosticsPanel from './components/DiagnosticsPanel'
+import { HeartIcon, RefreshIcon, PlusIcon, DownloadIcon, CheckIcon, BellIcon, CloseIcon } from './components/SolarIcons'
 import {
   I18nProvider,
   useI18n,
@@ -101,6 +102,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
 
   // Auto-actualizador nativo (GitHub Releases Windows + Linux)
   const [updateInfo, setUpdateInfo] = useState(null)
+  const [updateNoticeOpen, setUpdateNoticeOpen] = useState(false)
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false)
   const [isUpdatingApp, setIsUpdatingApp] = useState(false)
   const [updateProgress, setUpdateProgress] = useState(null)
@@ -140,7 +142,6 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
   const [logFilePath, setLogFilePath] = useState('')
   const [onlyErrorsLog, setOnlyErrorsLog] = useState(false)
   const [isScanning, setIsScanning] = useState(false)
-  const [isRefreshingApp, setIsRefreshingApp] = useState(false)
   const [downloadingIds, setDownloadingIds] = useState(() => new Set())
   const [toast, setToast] = useState(null)
 
@@ -310,6 +311,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
         const info = await solarApi.checkForUpdates()
         if (info) {
           setUpdateInfo(info)
+          if (info.update_available) setUpdateNoticeOpen(true)
           if (!silent) {
             showToast(
               info.update_available
@@ -392,15 +394,27 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
       solarApi.getMobileStatus().then((st) => st && setMobileStatus(st)).catch(() => {})
       solarApi.getDiscordStatus().then((st) => st && setDiscordStatus(st)).catch(() => {})
     }, 650)
-    // Comprobación silenciosa de nuevas versiones en GitHub Releases (sin bloquear el arranque)
-    const tUpd = setTimeout(() => {
-      solarApi.checkForUpdates().then((info) => info && setUpdateInfo(info)).catch(() => {})
-    }, 3500)
     return () => {
       clearTimeout(tMob)
-      clearTimeout(tUpd)
     }
   }, [loadLibraryData, loadDiscover])
+
+  // Comprobación silenciosa de nuevas versiones en GitHub Releases una sola vez al arrancar
+  useEffect(() => {
+    if (!isTauriEnv()) return
+    const tUpd = setTimeout(() => {
+      solarApi
+        .checkForUpdates()
+        .then((info) => {
+          if (info) {
+            setUpdateInfo(info)
+            if (info.update_available) setUpdateNoticeOpen(true)
+          }
+        })
+        .catch(() => {})
+    }, 2500)
+    return () => clearTimeout(tUpd)
+  }, [])
 
   useEffect(() => {
     if (!isTauriEnv()) return
@@ -526,12 +540,10 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
   }, [translationMode, handleChangeTranslationMode, player.currentTrack])
 
   // Atajos de teclado
-  const refreshAppRef = useRef(null)
   useEffect(() => {
     const onKey = (e) => {
       if (e.key === 'F5') {
         e.preventDefault()
-        refreshAppRef.current?.()
         return
       }
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return
@@ -541,6 +553,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
       } else if (e.code === 'Escape') {
         setFullscreenOpen(false)
         setMobileModalOpen(false)
+        setUpdateNoticeOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -730,89 +743,6 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
       showToast(t('toast_dc_err'))
     }
   }, [showToast, t])
-
-  // Botón superior derecho "Actualizar" (↻): refresca biblioteca, Descubrimiento, vista activa y reconecta Discord/Móvil sin cortar la música
-  const handleRefreshApp = useCallback(
-    async (ev) => {
-      if (ev?.shiftKey) {
-        window.location.reload()
-        return
-      }
-      if (isRefreshingApp) return
-      setIsRefreshingApp(true)
-      try {
-        if (isTauriEnv()) {
-          if (folders.length > 0) {
-            await solarApi.rescanAllFolders().catch(() => {})
-          }
-          const jobs = [
-            loadLibraryData(),
-            loadDiscover(customPlaylistUrl.trim() || null),
-            solarApi.getMobileStatus().then((st) => st && setMobileStatus(st)).catch(() => {}),
-            solarApi.reconnectDiscord().then((st) => st && setDiscordStatus(st)).catch(() => {})
-          ]
-          if (activeView === 'folder' && selectedFolder?.id) {
-            jobs.push(
-              solarApi
-                .getLocalTracks(selectedFolder.id)
-                .then((t) => setFolderTracks(t || []))
-                .catch(() => {})
-            )
-          } else if (activeView === 'artist' && selectedArtist) {
-            jobs.push(
-              solarApi
-                .getArtistProfile(selectedArtist)
-                .then((p) => p && setArtistProfile(p))
-                .catch(() => {})
-            )
-          } else if (activeView === 'search' && searchQuery.trim()) {
-            jobs.push(
-              solarApi
-                .searchHybrid(searchQuery.trim())
-                .then((b) => b && setSearchBundle(b))
-                .catch(() => {})
-            )
-          }
-          await Promise.allSettled(jobs)
-          pushStateToMobile(true)
-          const p = playerRef.current
-          if (p.currentTrack) {
-            const liveTime =
-              typeof window !== 'undefined' && window.__solarAudio && !isNaN(window.__solarAudio.currentTime)
-                ? window.__solarAudio.currentTime
-                : p.currentTime || 0
-            solarApi.updateDiscordPresence({
-              track: p.currentTrack,
-              is_playing: Boolean(p.isPlaying),
-              is_loading: Boolean(p.isLoading),
-              current_time: liveTime,
-              duration: p.duration || p.currentTrack?.duration_seconds || 0,
-              resolved_video_id: p.streamMeta?.video_id || p.currentTrack?.video_id || null,
-              music_url: p.streamMeta?.music_url || null
-            })
-          }
-        }
-        showToast(t('toast_app_refreshed'))
-      } finally {
-        setIsRefreshingApp(false)
-      }
-    },
-    [
-      isRefreshingApp,
-      folders.length,
-      loadLibraryData,
-      loadDiscover,
-      customPlaylistUrl,
-      activeView,
-      selectedFolder?.id,
-      selectedArtist,
-      searchQuery,
-      pushStateToMobile,
-      showToast,
-      t
-    ]
-  )
-  refreshAppRef.current = handleRefreshApp
 
   // Escuchar comandos en tiempo real desde el teléfono (Controlar PC, Favoritos instantáneos, Handoff)
   const playerRef = useRef(player)
@@ -1326,12 +1256,12 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
           onSearchChange={handleSearchChange}
           onSearchSubmit={runSearch}
           isPlaying={player.isPlaying}
-          onRefreshApp={handleRefreshApp}
-          isRefreshing={isRefreshingApp}
           updateInfo={updateInfo}
+          updateNoticeOpen={updateNoticeOpen}
           updateProgress={updateProgress}
           isUpdatingApp={isUpdatingApp}
           onTriggerUpdate={handleInstallUpdate}
+          onOpenUpdateNotice={() => setUpdateNoticeOpen(true)}
         />
 
         <div className="flex-1 min-h-0 flex gap-[12px] overflow-hidden">
@@ -1377,7 +1307,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                 onCancelPrewarm={player.cancelPrewarm}
               />
             ) : activeView === 'settings' ? (
-              <div className="sh-animate-view flex flex-col gap-5 max-w-2xl">
+              <div className="sh-animate-view flex flex-col gap-5 w-full pb-4">
                 <div>
                   <span className="sh-stamp">{t('set_stamp')}</span>
                   <h1 className="text-[28px] font-black tracking-[-0.03em] text-white mt-1.5">
@@ -1388,7 +1318,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 w-full">
                   <div className="p-3.5 rounded-[16px] bg-black/22 border border-white/18">
                     <p className="text-[10px] uppercase tracking-wider text-white/60">{t('set_metric_proxy')}</p>
                     <p className="text-[15px] font-mono font-extrabold text-emerald-300 mt-1">
@@ -1416,7 +1346,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                 </div>
 
                 {/* Actualizaciones del programa (Windows + Linux Mint XFCE vía GitHub Releases) */}
-                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex flex-col gap-3">
+                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex flex-col gap-3 w-full">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -1507,9 +1437,9 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                 </div>
 
                 {/* Idioma del programa, Región de búsqueda e Idioma de traducción de letras */}
-                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="sh-ui-lang-select" className="text-[12px] font-bold text-white">
+                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 grid grid-cols-1 md:grid-cols-3 gap-4 w-full">
+                  <div className="flex flex-col justify-between gap-2">
+                    <label htmlFor="sh-ui-lang-select" className="text-[12px] font-bold text-white leading-snug">
                       {t('set_lang_app_label')}
                     </label>
                     <select
@@ -1517,7 +1447,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                       value={uiLang}
                       disabled={isSavingPrefs}
                       onChange={(e) => handleSaveUserPreferences({ uiLang: e.target.value })}
-                      className="px-3 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
+                      className="w-full px-3.5 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
                     >
                       <option value="auto" className="bg-[#161a24] text-white">
                         {t('set_lang_auto', {
@@ -1533,8 +1463,8 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                     </select>
                   </div>
 
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="sh-lang-select" className="text-[12px] font-bold text-white">
+                  <div className="flex flex-col justify-between gap-2">
+                    <label htmlFor="sh-lang-select" className="text-[12px] font-bold text-white leading-snug">
                       {t('set_lang_lyrics_label')}
                     </label>
                     <select
@@ -1542,7 +1472,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                       value={lyricsLang}
                       disabled={isSavingPrefs}
                       onChange={(e) => handleSaveUserPreferences({ lang: e.target.value })}
-                      className="px-3 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
+                      className="w-full px-3.5 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
                     >
                       <option value="auto" className="bg-[#161a24] text-white">
                         {t('set_lang_lyrics_auto', { lang: getTargetLanguageName(lang, lang) })}
@@ -1555,8 +1485,8 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                     </select>
                   </div>
 
-                  <div className="flex flex-col gap-1.5">
-                    <label htmlFor="sh-region-select" className="text-[12px] font-bold text-white">
+                  <div className="flex flex-col justify-between gap-2">
+                    <label htmlFor="sh-region-select" className="text-[12px] font-bold text-white leading-snug">
                       {t('set_lang_region_label')}
                     </label>
                     <select
@@ -1564,7 +1494,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                       value={youtubeRegion}
                       disabled={isSavingPrefs}
                       onChange={(e) => handleSaveUserPreferences({ region: e.target.value })}
-                      className="px-3 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
+                      className="w-full px-3.5 py-2 rounded-full text-[12px] bg-[#161a24] border border-white/25 text-white cursor-pointer"
                     >
                       {(YOUTUBE_REGIONS[lang] || YOUTUBE_REGIONS.en).map((r) => (
                         <option key={r.code} value={r.code} className="bg-[#161a24] text-white">
@@ -1575,22 +1505,42 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                   </div>
                 </div>
 
-                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-[13.5px] font-bold text-white">{t('set_glass_title')}</p>
-                    <p className="text-[11.5px] text-white/65">
-                      {t('set_glass_sub')}
-                    </p>
+                {/* Tarjetas compactas en 2 columnas en pantallas anchas */}
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 w-full">
+                  <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-bold text-white">{t('set_glass_title')}</p>
+                      <p className="text-[11.5px] text-white/65 mt-0.5">
+                        {t('set_glass_sub')}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleLite}
+                      className={`px-4 py-1.5 rounded-full text-[12px] font-bold cursor-pointer border-none shrink-0 ${
+                        liteMode ? 'bg-white/20 text-white' : 'sh-nav-active'
+                      }`}
+                    >
+                      {liteMode ? t('set_glass_lite') : t('set_glass_ultra')}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleToggleLite}
-                    className={`px-4 py-1.5 rounded-full text-[12px] font-bold cursor-pointer border-none ${
-                      liteMode ? 'bg-white/20 text-white' : 'sh-nav-active'
-                    }`}
-                  >
-                    {liteMode ? t('set_glass_lite') : t('set_glass_ultra')}
-                  </button>
+
+                  <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-bold text-white">{t('set_cache_title')}</p>
+                      <p className="text-[11.5px] text-white/65 mt-0.5">
+                        {t('set_cache_sub', { count: metrics?.cached_video_ids ?? 0 })}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleClearResolvedCache}
+                      className="sh-pill-btn px-3.5 py-1.5 text-[12px] font-bold shrink-0"
+                    >
+                      <RefreshIcon size={13} />
+                      <span>{t('set_cache_clear')}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <DiscordSettingsCard
@@ -1604,8 +1554,8 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                   onReconnect={handleReconnectDiscord}
                 />
 
-                {/* Playlist pública de Spotify configurable y persistida localmente */}
-                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex flex-col gap-2.5">
+                {/* Playlist pública de Spotify configurable + Carpetas locales */}
+                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex flex-col gap-2.5 w-full">
                   <div>
                     <p className="text-[13.5px] font-bold text-white">{t('set_sp_title')}</p>
                     <p className="text-[11.5px] text-white/65 mt-0.5">
@@ -1647,14 +1597,14 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                   </form>
                 </div>
 
-                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex items-center justify-between gap-4">
-                  <div>
+                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex flex-wrap items-center justify-between gap-4 w-full">
+                  <div className="min-w-0">
                     <p className="text-[13.5px] font-bold text-white">{t('set_folders_title')}</p>
-                    <p className="text-[11.5px] text-white/65">
+                    <p className="text-[11.5px] text-white/65 mt-0.5">
                       {t('set_folders_sub', { folders: folders.length, favs: favorites.length })}
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-2 shrink-0">
                     {userPrefs?.has_aura_db && (
                       <button type="button" onClick={handleImportAuraFavs} className="sh-pill-btn px-3.5 py-1.5 text-[12px] font-bold">
                         <HeartIcon active size={13} />
@@ -1672,112 +1622,20 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                   </div>
                 </div>
 
-                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex items-center justify-between gap-4">
-                  <div>
-                    <p className="text-[13.5px] font-bold text-white">{t('set_cache_title')}</p>
-                    <p className="text-[11.5px] text-white/65">
-                      {t('set_cache_sub', { count: metrics?.cached_video_ids ?? 0 })}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleClearResolvedCache}
-                    className="sh-pill-btn px-3.5 py-1.5 text-[12px] font-bold shrink-0"
-                  >
-                    <RefreshIcon size={13} />
-                    <span>{t('set_cache_clear')}</span>
-                  </button>
-                </div>
-
-                {/* Registro interno de errores y diagnóstico */}
-                <div className="p-4 rounded-[18px] bg-black/24 border border-white/18 flex flex-col gap-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-[13.5px] font-bold text-white">{t('set_logs_title')}</p>
-                      <p className="text-[11px] text-white/55 font-mono truncate max-w-[420px]">
-                        {logFilePath || 'SolarHaze/solarhaze-diagnostics.log'}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setOnlyErrorsLog((v) => !v)}
-                        className={`px-3 py-1 rounded-full text-[11px] font-bold cursor-pointer border-none ${
-                          onlyErrorsLog ? 'sh-nav-active' : 'bg-white/14 text-white hover:bg-white/22'
-                        }`}
-                      >
-                        {onlyErrorsLog ? t('set_logs_only_errors') : t('set_logs_all')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={refreshMetrics}
-                        title={t('set_logs_refresh')}
-                        className="w-7 h-7 rounded-full bg-white/14 hover:bg-white/24 text-white flex items-center justify-center border-none cursor-pointer"
-                      >
-                        <RefreshIcon size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const txt = errorLogs
-                            .map((e) => `[${e.timestamp}] [${e.level}] [${e.module}] ${e.message}${e.details ? ' | ' + e.details : ''}`)
-                            .join('\n')
-                          navigator.clipboard?.writeText(txt)
-                          showToast(t('toast_logs_copied'))
-                        }}
-                        className="px-3 py-1 rounded-full bg-white/14 hover:bg-white/24 text-[11px] font-bold text-white border-none cursor-pointer"
-                      >
-                        {t('set_logs_copy')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await solarApi.clearErrorLogs()
-                          setErrorLogs([])
-                          showToast(t('toast_logs_cleared'))
-                        }}
-                        className="px-3 py-1 rounded-full bg-white/14 hover:bg-rose-500/45 text-[11px] font-bold text-white border-none cursor-pointer"
-                      >
-                        {t('set_logs_clear')}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="max-h-[210px] overflow-y-auto flex flex-col gap-1.5 font-mono text-[11px] pr-1">
-                    {errorLogs
-                      .filter((e) => !onlyErrorsLog || e.level === 'ERROR' || e.level === 'WARN')
-                      .slice(0, 80)
-                      .map((e) => (
-                        <div
-                          key={e.id}
-                          className="px-2.5 py-1.5 rounded-[10px] bg-white/[0.06] border border-white/10 flex flex-col gap-0.5"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="text-white/45 shrink-0">{e.timestamp}</span>
-                            <span
-                              className={`px-1.5 py-0.2 rounded text-[9.5px] font-extrabold shrink-0 ${
-                                e.level === 'ERROR'
-                                  ? 'bg-rose-500/35 text-rose-200'
-                                  : e.level === 'WARN'
-                                  ? 'bg-amber-400/30 text-amber-200'
-                                  : 'bg-sky-400/25 text-sky-200'
-                              }`}
-                            >
-                              {e.level}
-                            </span>
-                            <span className="text-[#7DD3FC] shrink-0">[{e.module}]</span>
-                            <span className="text-white/92 break-all">{e.message}</span>
-                          </div>
-                          {e.details && (
-                            <span className="text-[10.5px] text-rose-200/80 pl-2 break-all">{e.details}</span>
-                          )}
-                        </div>
-                      ))}
-                    {errorLogs.length === 0 && (
-                      <p className="text-white/50 text-center py-4">{t('set_logs_empty')}</p>
-                    )}
-                  </div>
-                </div>
+                {/* Registro interno de errores desplegable + Autodiagnóstico interactivo */}
+                <DiagnosticsPanel
+                  errorLogs={errorLogs}
+                  logFilePath={logFilePath}
+                  onlyErrorsLog={onlyErrorsLog}
+                  onToggleOnlyErrors={() => setOnlyErrorsLog((v) => !v)}
+                  onRefresh={refreshMetrics}
+                  onClearLogs={async () => {
+                    await solarApi.clearErrorLogs()
+                    setErrorLogs([])
+                    showToast(t('toast_logs_cleared'))
+                  }}
+                  onNotify={showToast}
+                />
               </div>
             ) : activeView === 'artist' ? (
               <ArtistProfileView
@@ -1930,9 +1788,107 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
         onStop={handleStopMobile}
       />
 
+      {/* Notificación flotante de nueva actualización disponible */}
+      {updateNoticeOpen && updateInfo?.update_available && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            top: '60px',
+            right: '18px',
+            zIndex: 155,
+            background: 'linear-gradient(155deg, rgba(10, 22, 44, 0.90) 0%, rgba(12, 20, 36, 0.94) 100%)'
+          }}
+          className="w-[min(360px,calc(100vw-36px))] sh-glass-panel p-4 flex flex-col gap-3 border-emerald-300/65 shadow-[0_18px_44px_rgba(0,10,28,0.68)] sh-animate-view"
+        >
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-full bg-emerald-500/28 border border-emerald-300/60 text-emerald-200 flex items-center justify-center shrink-0">
+                <BellIcon size={16} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[13px] font-extrabold text-white leading-tight">
+                  {t('upd_notif_title')}
+                </p>
+                <p className="text-[11.5px] text-white/75 leading-snug mt-0.5 truncate">
+                  {t('upd_notif_sub', { version: updateInfo.latest_version })}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUpdateNoticeOpen(false)}
+              title={t('upd_notif_dismiss')}
+              aria-label={t('upd_notif_dismiss')}
+              className="w-6 h-6 rounded-full bg-white/12 hover:bg-white/25 text-white/80 hover:text-white flex items-center justify-center border-none cursor-pointer shrink-0"
+            >
+              <CloseIcon size={12} />
+            </button>
+          </div>
+
+          {isUpdatingApp && updateProgress && (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between text-[10.5px] font-semibold text-white/85">
+                <span className="truncate">{updateProgress.message}</span>
+                <span className="font-mono shrink-0">{Math.round(updateProgress.percent || 0)}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-sky-400 to-emerald-400 transition-all duration-200"
+                  style={{ width: `${Math.min(100, Math.max(4, updateProgress.percent || 0))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            {updateInfo.can_auto_install ? (
+              <button
+                type="button"
+                disabled={isUpdatingApp}
+                onClick={handleInstallUpdate}
+                className="flex-1 py-1.5 px-3 rounded-full text-[11.5px] font-extrabold text-white border border-emerald-300/60 bg-emerald-500/35 hover:bg-emerald-500/52 cursor-pointer inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                <DownloadIcon size={13} spinning={isUpdatingApp} />
+                <span>{isUpdatingApp ? t('set_upd_updating') : t('upd_notif_install')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => solarApi.openExternalUrl(updateInfo.release_url)}
+                className="flex-1 py-1.5 px-3 rounded-full text-[11.5px] font-extrabold text-white border border-emerald-300/60 bg-emerald-500/35 hover:bg-emerald-500/52 cursor-pointer inline-flex items-center justify-center gap-1.5"
+              >
+                <DownloadIcon size={13} />
+                <span>{t('set_upd_view_gh')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setUpdateNoticeOpen(false)
+                handleSelectView('settings')
+              }}
+              className="py-1.5 px-3 rounded-full text-[11.5px] font-bold text-white/90 bg-white/14 hover:bg-white/24 border border-white/20 cursor-pointer"
+            >
+              {t('upd_notif_details')}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Toast discreto */}
       {(toast || player.errorMsg) && (
-        <div className="fixed top-[62px] left-1/2 -translate-x-1/2 z-[160] sh-liquid-capsule px-4 py-1.5 text-[12px] font-bold text-white pointer-events-none">
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '92px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 160,
+            background: 'linear-gradient(160deg, rgba(12, 26, 52, 0.88) 0%, rgba(10, 18, 36, 0.92) 100%)'
+          }}
+          className="sh-liquid-capsule px-4 py-1.5 text-[12px] font-bold text-white pointer-events-none"
+        >
           {player.errorMsg || toast}
         </div>
       )}

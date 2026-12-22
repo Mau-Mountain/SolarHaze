@@ -4,7 +4,7 @@ import { MusicNoteIcon, RefreshIcon } from './SolarIcons'
 import { useI18n } from '../i18n'
 
 function fmtDur(sec) {
-  if (!sec || isNaN(sec) || sec <= 0) return ''
+  if (!Number.isFinite(sec) || sec <= 0) return ''
   const m = Math.floor(sec / 60)
   const s = Math.floor(sec % 60)
   return `${m}:${s < 10 ? '0' : ''}${s}`
@@ -176,7 +176,10 @@ export default function NowPlayingPanel({
           {/* Tarjeta técnica limpia y compacta */}
           <div className="p-[10px] rounded-[12px] bg-black/24 border border-white/12 text-[11px] leading-[1.55] font-mono text-white/88">
             <div className="truncate">
-              <span className="text-white/55">FMT:</span> {track.format || (track.is_online ? 'M4A / STREAM' : 'LOCAL AUDIO')}
+              <span className="text-white/55">FMT:</span>{' '}
+              {streamMeta?.codec
+                ? `${streamMeta.codec.toUpperCase()} / ${track.is_online ? 'STREAM' : 'LOCAL'}`
+                : track.format || (track.is_online ? 'STREAM' : 'LOCAL AUDIO')}
             </div>
             <div className="truncate">
               <span className="text-white/55">SRC:</span> {(streamMeta?.source_label || track.source || 'YOUTUBE MUSIC').toUpperCase()}

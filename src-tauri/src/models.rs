@@ -61,6 +61,18 @@ pub struct SearchBundle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamResolution {
     pub audio_url: String,
+    #[serde(default)]
+    pub fallback_audio_url: Option<String>,
+    #[serde(default)]
+    pub compat_audio_url: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub fallback_mime_type: Option<String>,
+    #[serde(default)]
+    pub codec: Option<String>,
+    #[serde(default)]
+    pub fallback_codec: Option<String>,
     pub raw_url: Option<String>,
     pub video_id: Option<String>,
     pub youtube_url: Option<String>,
@@ -260,4 +272,32 @@ pub struct UpdateProgressEvent {
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticCheck {
+    pub id: String,
+    pub category: String,
+    /// "ok" | "warn" | "error"
+    pub status: String,
+    pub title_es: String,
+    pub title_en: String,
+    pub detail_es: String,
+    pub detail_en: String,
+    pub suggestion_es: Option<String>,
+    pub suggestion_en: Option<String>,
+    pub latency_ms: Option<u128>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SelfDiagnosticsReport {
+    pub generated_at: String,
+    pub app_version: String,
+    pub os: String,
+    pub arch: String,
+    pub distro: Option<String>,
+    pub is_appimage: bool,
+    pub proxy_port: u16,
+    pub overall_status: String,
+    pub checks: Vec<DiagnosticCheck>,
 }
