@@ -508,6 +508,7 @@ async fn spawn_ffmpeg_wav_response(
     let mut cmd = tokio::process::Command::new(ffmpeg);
     cmd.args(["-nostdin", "-loglevel", "error"]);
     if is_remote_http {
+        let ua = upstream_user_agent_for_url(input);
         cmd.args([
             "-reconnect",
             "1",
@@ -516,7 +517,9 @@ async fn spawn_ffmpeg_wav_response(
             "-reconnect_delay_max",
             "2",
             "-user_agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36",
+            ua,
+            "-headers",
+            "Origin: https://www.youtube.com\r\nReferer: https://www.youtube.com/\r\n",
         ]);
     }
     cmd.args([

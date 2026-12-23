@@ -304,6 +304,9 @@ impl YouTubeEngine {
             .await
             .map_err(|e| format!("YTM search error: {e}"))?;
 
+        if !res.status().is_success() {
+            return Err(format!("YTM search HTTP {}", res.status().as_u16()));
+        }
         let data: Value = res.json().await.map_err(|e| e.to_string())?;
         let mut tracks = Vec::new();
         let mut artists = Vec::new();
@@ -342,15 +345,15 @@ impl YouTubeEngine {
         let (song_tracks, _, _) = songs_res.unwrap_or_default();
         let (_, official_artists, _) = artists_res.unwrap_or_default();
 
-        // SH-04: filtrar entradas con título visualmente vacío (ej. U+3164 Hangul Filler, U+2800, caracteres invisibles)
-        // y filtrar recomendaciones no relacionadas sin coincidencia mínima con la consulta.
+        // Filtrar únicamente entradas con título visualmente vacío (ej. U+3164 Hangul Filler, U+2800, caracteres invisibles),
+        // respetando todos los resultados que devuelve YouTube Music (Romaji→japonés, búsquedas por letra/OST, typos y artistas asociados).
         let all_tracks: Vec<Track> = all_tracks
             .into_iter()
-            .filter(|t| !is_visually_blank(&t.title) && track_matches_search_query(t, trimmed))
+            .filter(|t| !is_visually_blank(&t.title))
             .collect();
         let song_tracks: Vec<Track> = song_tracks
             .into_iter()
-            .filter(|t| !is_visually_blank(&t.title) && track_matches_search_query(t, trimmed))
+            .filter(|t| !is_visually_blank(&t.title))
             .collect();
 
         // 1) Si la Tarjeta Principal (all_tracks[0]) es un Vídeo de YouTube (miniatura 16:9 ytimg.com),
@@ -457,19 +460,19 @@ impl YouTubeEngine {
             .collect();
         indexed.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let mut tracks: Vec<Track> = indexed.into_iter().map(|(_, _, t)| t).collect();
-        tracks.truncate(24);
+        tracks.truncate(30);
 
         // 4) Enriquecer carátulas oficiales cuadradas (Deezer -> iTunes) para cualquier resultado restante
         // que todavía tenga una miniatura de vídeo de YouTube (i.ytimg.com o 16:9) o sin carátula.
         let total_tracks = tracks.len();
         self.enrich_official_album_covers(&mut tracks, total_tracks).await;
 
-        // Combinar artistas: priorizar Artistas Oficiales + Top Card y exigir relevancia real con la consulta (SH-04)
+        // Combinar artistas: priorizar Artistas Oficiales + Top Card sin restringir por coincidencia textual rígida
         let q_low = trimmed.to_lowercase();
         let mut artists = Vec::new();
         let mut seen_a = std::collections::HashSet::new();
         for a in official_artists.into_iter().chain(all_artists.into_iter()) {
-            if is_visually_blank(&a.name) || !text_matches_search_query(&a.name, trimmed) {
+            if is_visually_blank(&a.name) {
                 continue;
             }
             let key = a
@@ -498,10 +501,7 @@ impl YouTubeEngine {
         let mut albums = Vec::new();
         let mut seen_al = std::collections::HashSet::new();
         for al in all_albums {
-            if is_visually_blank(&al.title)
-                || (!text_matches_search_query(&al.title, trimmed)
-                    && !text_matches_search_query(&al.artist, trimmed))
-            {
+            if is_visually_blank(&al.title) {
                 continue;
             }
             if seen_al.insert(al.id.clone()) {
@@ -509,8 +509,8 @@ impl YouTubeEngine {
             }
         }
 
-        artists.truncate(10);
-        albums.truncate(12);
+        artists.truncate(12);
+        albums.truncate(15);
         Ok((tracks, artists, albums))
     }
 
@@ -552,6 +552,9 @@ impl YouTubeEngine {
 
         if !res.status().is_success() {
             return Err(format!("YTM artist browse HTTP {}", res.status()));
+        }
+        if !res.status().is_success() {
+            return Err(format!("YTM search HTTP {}", res.status().as_u16()));
         }
         let data: Value = res.json().await.map_err(|e| e.to_string())?;
         let mut out = YtmBrowseArtist::default();
@@ -695,6 +698,9 @@ impl YouTubeEngine {
             .send()
             .await
             .map_err(|e| format!("YT web search error: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("YTM search HTTP {}", res.status().as_u16()));
+        }
         let data: Value = res.json().await.map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         collect_yt_web_videos(&data, &mut out);
@@ -2509,6 +2515,7 @@ pub(crate) fn is_visually_blank(s: &str) -> bool {
 /// Comprueba si un texto candidato guarda relación real con la consulta de búsqueda (SH-04).
 /// Evita que consultas inexistentes (ej. `zzqnoexiste_9f8k4_!!`) muestren recomendaciones ajenas,
 /// conservando búsquedas Unicode, signos legítimos y errores leves de tipeo.
+#[allow(dead_code)]
 pub(crate) fn text_matches_search_query(candidate: &str, query: &str) -> bool {
     let q_trim = query.trim();
     if q_trim.is_empty() {
@@ -2558,6 +2565,7 @@ pub(crate) fn text_matches_search_query(candidate: &str, query: &str) -> bool {
     }
 }
 
+#[allow(dead_code)]
 fn edit_distance_le_one(a: &str, b: &str) -> bool {
     let ac: Vec<char> = a.chars().collect();
     let bc: Vec<char> = b.chars().collect();
@@ -2588,6 +2596,7 @@ fn edit_distance_le_one(a: &str, b: &str) -> bool {
     diffs + (la - i) + (lb - j) <= 1
 }
 
+#[allow(dead_code)]
 pub(crate) fn track_matches_search_query(track: &Track, query: &str) -> bool {
     let combined = format!("{} {} {}", track.title, track.artist, track.album);
     text_matches_search_query(&combined, query)

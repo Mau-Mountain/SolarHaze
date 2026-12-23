@@ -1396,21 +1396,14 @@ mod tests {
                 );
             }
 
-            // 3. SH-04: Búsqueda basura debe devolver 0 resultados y búsqueda japonesa >= 1 sin filas invisibles
-            let (junk_s, junk_a, junk_al) = yt
-                .search_music("zzqnoexiste_9f8k4_!!")
-                .await
-                .expect("search junk");
+            // 3. Búsqueda japonesa y Romaji->japonés sin restricción de relevancia (manteniendo filtro de filas vacías)
+            let (romaji_s, romaji_a, _) = yt.search_music("gomenne").await.expect("search romaji");
             println!(
-                "[SH-04 LIVE JUNK] songs={} artists={} albums={}",
-                junk_s.len(),
-                junk_a.len(),
-                junk_al.len()
+                "[SEARCH LIVE ROMAJI] 'gomenne' => songs={} artists={}",
+                romaji_s.len(),
+                romaji_a.len()
             );
-            assert!(
-                junk_s.is_empty() && junk_a.is_empty() && junk_al.is_empty(),
-                "SH-04 FAIL: búsqueda basura devolvió resultados"
-            );
+            assert!(romaji_s.len() >= 10, "Búsqueda Romaji debe devolver catálogo amplio: {}", romaji_s.len());
 
             let (jp_s, _, _) = yt.search_music("夜明け").await.expect("search jp");
             println!("[SH-04 LIVE JP] '夜明け' => songs={}", jp_s.len());
