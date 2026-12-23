@@ -43,10 +43,13 @@ function TrackRow({
       role="button"
       tabIndex={0}
       aria-label={t('aria_play_track', { title: track.title || '' })}
-      onClick={onPlay}
+      onClick={(e) => {
+        if (e.detail > 0) e.currentTarget.blur()
+        onPlay?.(e)
+      }}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return
-        if (e.key === 'Enter' || e.key === ' ') {
+        if (e.key === 'Enter') {
           e.preventDefault()
           onPlay?.()
         }

@@ -551,16 +551,49 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
     }
   }, [translationMode, handleChangeTranslationMode, player.currentTrack])
 
-  // Atajos de teclado
+  // Atajos de teclado + modalidad teclado vs puntero (evita halo azul al clic y garantiza que Espacio SIEMPRE pause/reanude)
   useEffect(() => {
+    const root = document.documentElement
+    const blurNonEditable = () => {
+      delete root.dataset.kbdNav
+      requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (
+          !root.dataset.kbdNav &&
+          active &&
+          active instanceof HTMLElement &&
+          active !== document.body &&
+          !['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) &&
+          !active.isContentEditable
+        ) {
+          active.blur()
+        }
+      })
+    }
+    const onPointerDown = () => {
+      delete root.dataset.kbdNav
+    }
+    const onPointerUp = blurNonEditable
     const onKey = (e) => {
+      if (e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        root.dataset.kbdNav = 'true'
+      }
       if (e.key === 'F5') {
         e.preventDefault()
         return
       }
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return
-      if (e.code === 'Space') {
+      const target = e.target
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      if (isEditable) return
+
+      if (e.code === 'Space' || e.key === ' ') {
         e.preventDefault()
+        e.stopPropagation()
         player.togglePlayPause()
       } else if (e.code === 'Escape') {
         setFullscreenOpen(false)
@@ -568,8 +601,14 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
         setUpdateNoticeOpen(false)
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('pointerup', onPointerUp, true)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('pointerup', onPointerUp, true)
+      window.removeEventListener('keydown', onKey, true)
+    }
   }, [player])
 
   const favoriteIds = useMemo(() => {
@@ -1429,7 +1468,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-[14px] font-extrabold text-white">{t('set_upd_title')}</p>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-white/12 border border-white/20 text-white/90">
-                          v{userPrefs?.app_version || updateInfo?.current_version || '1.2.2'}
+                          v{userPrefs?.app_version || updateInfo?.current_version || '1.2.3'}
                         </span>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-sky-400/18 border border-sky-300/30 text-sky-200">
                           {userPrefs?.platform || updateInfo?.platform || 'desktop'}

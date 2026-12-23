@@ -89,6 +89,92 @@ fn pick_asset_for(
     }
 }
 
+/// Respaldo sin límite de cuota de API REST: consulta la redirección web pública
+/// `https://github.com/<owner>/<repo>/releases/latest` -> `.../releases/tag/vX.Y.Z`
+/// cuando `api.github.com` devuelve HTTP 403/429 (límite de 60 req/h sin token por IP).
+async fn check_for_updates_via_web_redirect(client: &Client) -> Result<AppUpdateInfo, String> {
+    let latest_web = format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest");
+    let resp = client
+        .get(&latest_web)
+        .header("User-Agent", format!("SolarHaze/{CURRENT_VERSION}"))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("Respaldo web GitHub falló: {e}"))?;
+
+    let final_url = resp.url().as_str().to_string();
+    let tag = final_url
+        .split("/releases/tag/")
+        .nth(1)
+        .map(|s| s.split(['?', '#']).next().unwrap_or(s).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "No se pudo determinar la versión desde releases/latest".to_string())?;
+
+    let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
+    let update_available = is_newer_version(CURRENT_VERSION, &latest_version);
+
+    let candidate_names = [
+        "SolarHaze-windows-x64.exe",
+        "SolarHaze-linux-x64.AppImage",
+        "SolarHaze-linux-x64.deb",
+    ];
+    let mut assets: Vec<ReleaseAsset> = candidate_names
+        .iter()
+        .map(|name| ReleaseAsset {
+            name: (*name).to_string(),
+            download_url: format!(
+                "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/{name}"
+            ),
+            size: 0,
+        })
+        .collect();
+
+    let (mut chosen, install_mode, mut can_auto_install) =
+        pick_asset_for(&assets, std::env::consts::OS, is_running_appimage());
+
+    // Verificar existencia real y tamaño con HEAD ligero (sin cuota REST API)
+    if let Some(ref mut asset) = chosen {
+        match client
+            .head(&asset.download_url)
+            .header("User-Agent", format!("SolarHaze/{CURRENT_VERSION}"))
+            .timeout(Duration::from_secs(8))
+            .send()
+            .await
+        {
+            Ok(h) if h.status().is_success() => {
+                if let Some(len) = h
+                    .headers()
+                    .get(reqwest::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    asset.size = len;
+                }
+            }
+            _ => {
+                can_auto_install = false;
+            }
+        }
+    }
+    let _ = &mut assets;
+
+    Ok(AppUpdateInfo {
+        current_version: CURRENT_VERSION.to_string(),
+        latest_version: latest_version.clone(),
+        update_available,
+        release_name: format!("SolarHaze v{latest_version}"),
+        release_notes: String::new(),
+        release_url: final_url,
+        published_at: String::new(),
+        asset_name: chosen.as_ref().map(|a| a.name.clone()),
+        asset_url: chosen.as_ref().map(|a| a.download_url.clone()),
+        asset_size: chosen.as_ref().map(|a| a.size).unwrap_or(0),
+        install_mode,
+        can_auto_install,
+        platform: std::env::consts::OS.to_string(),
+    })
+}
+
 pub async fn check_for_updates(client: &Client) -> Result<AppUpdateInfo, String> {
     let api_url = releases_api_url();
     let resp = client
@@ -116,6 +202,12 @@ pub async fn check_for_updates(client: &Client) -> Result<AppUpdateInfo, String>
             can_auto_install: false,
             platform: std::env::consts::OS.to_string(),
         });
+    }
+
+    if resp.status().as_u16() == 403 || resp.status().as_u16() == 429 {
+        if let Ok(web_info) = check_for_updates_via_web_redirect(client).await {
+            return Ok(web_info);
+        }
     }
 
     if !resp.status().is_success() {

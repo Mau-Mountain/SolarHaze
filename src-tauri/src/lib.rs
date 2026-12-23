@@ -1531,20 +1531,20 @@ mod tests {
                 }
             }
 
-            let cold_cases: Vec<(&str, &str, f64)> = vec![
-                ("THE DO DO DO's", "Hold me baby,kiss!kiss!kiss!", 200.0),
-                ("Mild High Club", "Homage", 177.0),
-                ("TV Girl", "Lovers Rock", 214.0),
-                ("Kaneko Ayano", "Gomenne", 228.0),
-                ("XTC", "That's Really Super, Supergirl", 201.0),
-                ("Jordana", "Better in the Dark", 156.0),
+            let cold_cases: Vec<(&str, &str, f64, &str)> = vec![
+                ("Seto Kazuya", "ブギウギハロウィン-Boogie Woogie Halloween-", 195.0, "2kIegsdRJps"),
+                ("THE DO DO DO's", "Hold me baby,kiss!kiss!kiss!", 200.0, "gGZ_zZsije8"),
+                ("Mild High Club", "Homage", 177.0, "4u7kNELI76A"),
+                ("TV Girl", "Lovers Rock", 214.0, "j_sG_Juncn8"),
+                ("Kaneko Ayano", "Gomenne", 228.0, "bjNKmG5WrPM"),
+                ("XTC", "That's Really Super, Supergirl", 201.0, "4HT7v-orQLw"),
             ];
 
             let local_files_arc = Arc::new(local_files);
             let cold_cases_arc = Arc::new(
                 cold_cases
                     .into_iter()
-                    .map(|(a, t, d)| (a.to_string(), t.to_string(), d))
+                    .map(|(a, t, d, v)| (a.to_string(), t.to_string(), d, v.to_string()))
                     .collect::<Vec<_>>(),
             );
             let proxy_arc = Arc::new(proxy);
@@ -1662,7 +1662,7 @@ window.__runClickToPlaying = async (endpoint) => {
                             let cold: Vec<_> = cc
                                 .iter()
                                 .enumerate()
-                                .map(|(i, (a, t, _))| {
+                                .map(|(i, (a, t, _, _))| {
                                     serde_json::json!({
                                         "label": format!("{a} - {t}"),
                                         "endpoint": format!("/qa/resolve_cold?idx={i}")
@@ -1705,7 +1705,7 @@ window.__runClickToPlaying = async (endpoint) => {
                         let client = c_res_c.clone();
                         async move {
                             let idx: usize = q.get("idx").and_then(|v| v.parse().ok()).unwrap_or(0);
-                            if let Some((artist, title, dur)) = cc.get(idx) {
+                            if let Some((artist, title, dur, vid)) = cc.get(idx) {
                                 // Fresh YouTubeEngine + fresh in-memory DB => guaranteed 100% COLD stream resolution!
                                 let fresh_db = Database::open_in_memory().expect("fresh mem db");
                                 let fresh_yt = YouTubeEngine::new(client.clone());
@@ -1721,7 +1721,7 @@ window.__runClickToPlaying = async (endpoint) => {
                                     is_online: true,
                                     is_spotify: false,
                                     is_download: false,
-                                    video_id: None,
+                                    video_id: Some(vid.clone()),
                                     source: Some("YouTube Music".into()),
                                     format: Some("STREAM".into()),
                                     play_count: 0,

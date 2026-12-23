@@ -795,7 +795,7 @@ export default function useSolarPlayer(t = null) {
       const cur = currentTrackRef.current
       const mCode = audio.error?.code || 0
       const mLabel = MEDIA_ERROR_LABELS[mCode] || 'NONE'
-      if (cur && (mCode === 3 || mCode === 4)) {
+      if (cur && (mCode === 2 || mCode === 3 || mCode === 4)) {
         preferredCodecRef.current = preferredCodecRef.current === 'opus' ? 'aac' : 'opus'
       }
       if (cur?.is_online && retryCountRef.current < 2) {

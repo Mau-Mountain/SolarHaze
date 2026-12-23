@@ -266,9 +266,12 @@ export default function HomeDashboardView({
               role="button"
               tabIndex={0}
               title={tile.title}
-              onClick={tile.onClick}
+              onClick={(e) => {
+                if (e.detail > 0) e.currentTarget.blur()
+                tile.onClick?.()
+              }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
+                if (e.key === 'Enter') {
                   e.preventDefault()
                   tile.onClick?.()
                 }
@@ -350,9 +353,12 @@ export default function HomeDashboardView({
                   key={`${tr.id}_${idx}`}
                   role="button"
                   tabIndex={0}
-                  onClick={() => onPlayTrack(tr, recentTracks, idx)}
+                  onClick={(e) => {
+                    if (e.detail > 0) e.currentTarget.blur()
+                    onPlayTrack(tr, recentTracks, idx)
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
+                    if (e.key === 'Enter') {
                       e.preventDefault()
                       onPlayTrack(tr, recentTracks, idx)
                     }

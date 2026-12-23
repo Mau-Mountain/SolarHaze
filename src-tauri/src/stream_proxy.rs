@@ -399,25 +399,35 @@ async fn serve_remote_stream(
     };
 
     let ua = upstream_user_agent_for_url(&entry.url);
-    let mut req = state
-        .client
-        .get(&entry.url)
-        .header(header::USER_AGENT, ua)
-        .header(header::ORIGIN, "https://www.youtube.com")
-        .header(header::REFERER, "https://www.youtube.com/");
+    let is_vision_or_ios = entry.url.contains("c=VISIONOS") || entry.url.contains("c=IOS");
+    let client_range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
 
-    if method == Method::HEAD {
-        // Sondeo ligero sin descargar el stream entero (WebKitGTK / GStreamer souphttpsrc)
-        req = req.header(header::RANGE, "bytes=0-0");
-    } else if let Some(range_str) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        if let Some(bounded) = normalize_upstream_range(Some(range_str)) {
-            req = req.header(header::RANGE, bounded);
-        } else {
-            req = req.header(header::RANGE, range_str);
+    let build_req = |bounded_range: bool, with_origin: bool| {
+        let mut r = state.client.get(&entry.url).header(header::USER_AGENT, ua);
+        if with_origin {
+            r = r
+                .header(header::ORIGIN, "https://www.youtube.com")
+                .header(header::REFERER, "https://www.youtube.com/");
         }
-    }
+        if method == Method::HEAD {
+            r = r.header(header::RANGE, "bytes=0-0");
+        } else if let Some(rs) = client_range {
+            if bounded_range {
+                if let Some(bounded) = normalize_upstream_range(Some(rs)) {
+                    r = r.header(header::RANGE, bounded);
+                } else {
+                    r = r.header(header::RANGE, rs);
+                }
+            } else {
+                r = r.header(header::RANGE, rs);
+            }
+        }
+        r
+    };
 
-    let upstream = match req.send().await {
+    // Primer intento: respetar el Range exacto del navegador y sin Origin/Referer falso en c=VISIONOS/IOS
+    // (evita cortes artificiales de FFmpegDemuxer en MP4/AAC y rechazos CDN por cabeceras inconsistentes).
+    let mut upstream = match build_req(false, !is_vision_or_ios).send().await {
         Ok(r) => r,
         Err(e) => {
             state.log_warn(
@@ -427,6 +437,16 @@ async fn serve_remote_stream(
             return StatusCode::BAD_GATEWAY.into_response();
         }
     };
+
+    // Auto-rescate transparente en proxy si el nodo CDN devuelve HTTP 403 en Range abierto:
+    // reintenta 1 vez con rango acotado de 1 MiB y cabeceras alternas antes de propagar 403 al <audio>.
+    if upstream.status() == StatusCode::FORBIDDEN && method != Method::HEAD {
+        if let Ok(retry_resp) = build_req(true, is_vision_or_ios).send().await {
+            if retry_resp.status().is_success() || retry_resp.status() == StatusCode::PARTIAL_CONTENT {
+                upstream = retry_resp;
+            }
+        }
+    }
 
     let status = upstream.status();
     let is_ok_status = status.is_success() || status == StatusCode::PARTIAL_CONTENT;

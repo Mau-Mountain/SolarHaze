@@ -398,7 +398,7 @@ export default function DiagnosticsPanel({
       }
       setDiagReport({
         generated_at: new Date().toISOString().slice(11, 19) + ' UTC',
-        app_version: '1.2.2',
+        app_version: '1.2.3',
         os: typeof navigator !== 'undefined' ? navigator.platform || 'browser' : 'browser',
         arch: 'web',
         distro: null,

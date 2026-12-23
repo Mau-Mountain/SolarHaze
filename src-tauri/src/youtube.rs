@@ -960,8 +960,12 @@ impl YouTubeEngine {
                     }
                 }
             }
-        } else if let Ok(mut m) = self.cache.lock() {
-            m.remove(&cache_key);
+        } else {
+            if let Ok(mut m) = self.cache.lock() {
+                m.remove(&cache_key);
+            }
+            // Rotar visitorData al forzar stream fresco para no reutilizar un token agotado/403 en bucle
+            self.invalidate_visitor_id();
         }
 
         // 3. Determinar video_id (priorizando override manual -> ID directo -> caché validado -> YTM Songs oficial)
@@ -1554,22 +1558,24 @@ impl YouTubeEngine {
         if !url.starts_with("http") || url.contains(".m3u8") {
             return false;
         }
-        let ua = if url.contains("c=VISIONOS") || url.contains("c=IOS") {
+        let is_vision_or_ios = url.contains("c=VISIONOS") || url.contains("c=IOS");
+        let ua = if is_vision_or_ios {
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
         } else {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36"
         };
-        match self
+        let mut req = self
             .client
             .get(url)
             .header("Range", "bytes=0-1023")
             .header("User-Agent", ua)
-            .header("Origin", "https://www.youtube.com")
-            .header("Referer", "https://www.youtube.com/")
-            .timeout(Duration::from_secs(3))
-            .send()
-            .await
-        {
+            .timeout(Duration::from_secs(3));
+        if !is_vision_or_ios {
+            req = req
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/");
+        }
+        match req.send().await {
             Ok(r) => {
                 let code = r.status().as_u16();
                 code == 200 || code == 206
