@@ -249,12 +249,20 @@ pub struct DiscordPlaybackPayload {
     pub music_url: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserPreferences {
     pub discover_playlist_url: String,
     pub youtube_region: String,
     pub lyrics_lang: String,
     pub ui_lang: String,
+    #[serde(default = "default_true")]
+    pub background_server_enabled: bool,
+    #[serde(default)]
+    pub launch_at_startup: bool,
     pub has_aura_db: bool,
     pub app_version: String,
     pub platform: String,

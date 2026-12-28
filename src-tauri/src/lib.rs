@@ -30,7 +30,8 @@ use crate::models::{
 use crate::stream_proxy::ProxyState;
 use crate::youtube::YouTubeEngine;
 use reqwest::Client;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::{Manager, State};
 
 pub struct AppState {
@@ -41,6 +42,8 @@ pub struct AppState {
     pub logger: Arc<DiagLogger>,
     pub mobile: Arc<MobileServerController>,
     pub discord: Arc<DiscordRpcController>,
+    pub allow_real_exit: Arc<AtomicBool>,
+    pub tray_status_item: Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>,
     _instance_guard: single_instance::SingleInstanceGuard,
 }
 
@@ -419,12 +422,15 @@ async fn get_user_preferences(state: State<'_, AppState>) -> Result<UserPreferen
 
 #[tauri::command]
 async fn update_user_preferences(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     discover_playlist_url: String,
     youtube_region: String,
     lyrics_lang: String,
     ui_lang: Option<String>,
     resolved_lang: Option<String>,
+    background_server_enabled: Option<bool>,
+    launch_at_startup: Option<bool>,
 ) -> Result<UserPreferences, String> {
     let db = state.db.clone();
     let ui_lang_val = ui_lang.unwrap_or_else(|| "auto".into());
@@ -434,6 +440,8 @@ async fn update_user_preferences(
             &youtube_region,
             &lyrics_lang,
             &ui_lang_val,
+            background_server_enabled,
+            launch_at_startup,
         )
     })
     .await
@@ -452,14 +460,26 @@ async fn update_user_preferences(
             }
         });
     state.yt.set_language(effective_lang);
+    if background_server_enabled == Some(true) && !state.mobile.is_running() {
+        let mob = state.mobile.clone();
+        let app_c = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = mob.start().await;
+            refresh_tray_status(&app_c);
+        });
+    } else {
+        refresh_tray_status(&app);
+    }
     state.logger.info(
         "settings",
         &format!(
-            "Preferences updated (ui: {}/{}, region: {}, lyrics: {}, playlist: {})",
+            "Preferences updated (ui: {}/{}, region: {}, lyrics: {}, bg_tray: {}, startup: {}, playlist: {})",
             prefs.ui_lang,
             effective_lang,
             prefs.youtube_region,
             prefs.lyrics_lang,
+            prefs.background_server_enabled,
+            prefs.launch_at_startup,
             if prefs.discover_playlist_url.is_empty() {
                 "unset"
             } else {
@@ -468,6 +488,14 @@ async fn update_user_preferences(
         ),
     );
     Ok(prefs)
+}
+
+#[tauri::command]
+async fn quit_application(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.allow_real_exit.store(true, Ordering::SeqCst);
+    state.mobile.stop_for_exit();
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -494,9 +522,11 @@ async fn check_for_updates(state: State<'_, AppState>) -> Result<AppUpdateInfo, 
 
 #[tauri::command]
 async fn install_app_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    state.allow_real_exit.store(true, Ordering::SeqCst);
     match updater::install_app_update(&app, &state.yt.client, &state.logger).await {
         Ok(msg) => Ok(msg),
         Err(e) => {
+            state.allow_real_exit.store(false, Ordering::SeqCst);
             state.logger.error("updater", "Error instalando actualización", Some(e.clone()));
             Err(e)
         }
@@ -564,13 +594,23 @@ async fn translate_lyrics(
 }
 
 #[tauri::command]
-async fn start_mobile_server(state: State<'_, AppState>) -> Result<MobileServerStatus, String> {
-    state.mobile.start().await
+async fn start_mobile_server(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<MobileServerStatus, String> {
+    let res = state.mobile.start().await;
+    refresh_tray_status(&app);
+    res
 }
 
 #[tauri::command]
-async fn stop_mobile_server(state: State<'_, AppState>) -> Result<MobileServerStatus, String> {
-    Ok(state.mobile.stop())
+async fn stop_mobile_server(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<MobileServerStatus, String> {
+    let st = state.mobile.stop();
+    refresh_tray_status(&app);
+    Ok(st)
 }
 
 #[tauri::command]
@@ -750,10 +790,191 @@ async fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+fn create_or_focus_main_window_sync(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        taskbar_controls::focus_main_window(app);
+        return;
+    }
+
+    let Some(win_cfg) = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .or_else(|| app.config().app.windows.first())
+        .cloned()
+    else {
+        return;
+    };
+
+    match tauri::WebviewWindowBuilder::from_config(app, &win_cfg).and_then(|b| b.build()) {
+        Ok(win) => {
+            if let Some(state) = app.try_state::<AppState>() {
+                taskbar_controls::init_taskbar_controls(app.clone(), state.logger.clone());
+                state.logger.info("window", "Ventana principal iniciada");
+            }
+            let _ = win.show();
+            let _ = win.set_focus();
+            taskbar_controls::focus_main_window(app);
+        }
+        Err(e) => {
+            if let Some(state) = app.try_state::<AppState>() {
+                state.logger.error(
+                    "window",
+                    "No se pudo crear la ventana principal",
+                    Some(e.to_string()),
+                );
+            }
+        }
+    }
+}
+
+pub fn show_or_recreate_main_window(app: &tauri::AppHandle) {
+    let app_c = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        create_or_focus_main_window_sync(&app_c);
+    });
+}
+
+fn tray_is_english(db: &Database) -> bool {
+    db.get_setting("ui_lang")
+        .map(|s| s.trim().eq_ignore_ascii_case("en"))
+        .unwrap_or(false)
+}
+
+fn format_tray_server_status(status: &MobileServerStatus, is_en: bool) -> String {
+    if status.running {
+        if status.https_active && status.https_port > 0 {
+            if is_en {
+                format!("Mobile server: active (:{} / :{})", status.https_port, status.port)
+            } else {
+                format!("Servidor móvil: activo (:{} / :{})", status.https_port, status.port)
+            }
+        } else if is_en {
+            format!("Mobile server: active (:{})", status.port)
+        } else {
+            format!("Servidor móvil: activo (:{})", status.port)
+        }
+    } else if is_en {
+        "Mobile server: stopped".into()
+    } else {
+        "Servidor móvil: detenido".into()
+    }
+}
+
+fn refresh_tray_status(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let is_en = tray_is_english(&state.db);
+    let mob_status = state.mobile.status();
+    let label = format_tray_server_status(&mob_status, is_en);
+    if let Ok(guard) = state.tray_status_item.lock() {
+        if let Some(ref item) = *guard {
+            let _ = item.set_text(&label);
+        }
+    }
+    if let Some(tray) = app.tray_by_id("solarhaze-tray") {
+        let tip = if mob_status.running {
+            format!("SolarHaze — {label}")
+        } else if is_en {
+            "SolarHaze — Background ready".into()
+        } else {
+            "SolarHaze — En bandeja del sistema".into()
+        };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+}
+
+fn setup_system_tray(app: &tauri::AppHandle) {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let is_en = tray_is_english(&state.db);
+    let open_label = if is_en { "Open SolarHaze" } else { "Abrir SolarHaze" };
+    let status_label = format_tray_server_status(&state.mobile.status(), is_en);
+    let quit_label = if is_en { "Quit SolarHaze" } else { "Salir de SolarHaze" };
+
+    let Ok(open_item) = MenuItem::with_id(app, "tray_open", open_label, true, None::<&str>) else {
+        return;
+    };
+    let Ok(status_item) = MenuItem::with_id(app, "tray_status", &status_label, false, None::<&str>) else {
+        return;
+    };
+    let Ok(sep) = PredefinedMenuItem::separator(app) else {
+        return;
+    };
+    let Ok(quit_item) = MenuItem::with_id(app, "tray_quit", quit_label, true, None::<&str>) else {
+        return;
+    };
+    let Ok(menu) = Menu::with_items(app, &[&open_item, &status_item, &sep, &quit_item]) else {
+        return;
+    };
+
+    if let Ok(mut slot) = state.tray_status_item.lock() {
+        *slot = Some(status_item);
+    }
+
+    let mut builder = TrayIconBuilder::with_id("solarhaze-tray")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("SolarHaze")
+        .on_menu_event(|app_h, event| match event.id().as_ref() {
+            "tray_open" => {
+                show_or_recreate_main_window(app_h);
+            }
+            "tray_quit" => {
+                if let Some(st) = app_h.try_state::<AppState>() {
+                    st.allow_real_exit.store(true, Ordering::SeqCst);
+                    st.mobile.stop_for_exit();
+                }
+                app_h.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => {
+                show_or_recreate_main_window(tray.app_handle());
+            }
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    if let Err(e) = builder.build(app) {
+        state.logger.warn(
+            "tray",
+            "No se pudo crear el ícono de bandeja del sistema",
+            Some(e.to_string()),
+        );
+    } else {
+        refresh_tray_status(app);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Instancia única nativa: si SolarHaze ya está abierto, desminimiza/trae al frente la ventana activa y sale en <2 ms
-    let Some(instance_guard) = single_instance::acquire_or_focus_existing() else {
+    let start_in_background = std::env::args().any(|a| a == "--background");
+
+    // Instancia única nativa: si SolarHaze ya está activo (con ventana o en bandeja), despierta esa instancia y sale
+    let Some(instance_guard) = single_instance::acquire_or_focus_existing(start_in_background) else {
         return;
     };
 
@@ -767,12 +988,7 @@ pub fn run() {
     let rt = tokio::runtime::Runtime::new().expect("Tokio runtime error");
     let (proxy_port, proxy) = rt
         .block_on(async {
-            let proxy_client = Client::builder()
-                .pool_max_idle_per_host(8)
-                .tcp_keepalive(Some(std::time::Duration::from_secs(30)))
-                .build()
-                .expect("Error creando cliente HTTP proxy");
-            stream_proxy::start_local_audio_server(db.covers_dir.clone(), proxy_client).await
+            stream_proxy::start_local_audio_server(db.covers_dir.clone(), client.clone()).await
         })
         .expect("No se pudo iniciar servidor local de audio");
     db.set_proxy_port(proxy_port);
@@ -827,6 +1043,7 @@ pub fn run() {
         discord_http,
         logger.clone(),
     ));
+    let allow_real_exit = Arc::new(AtomicBool::new(false));
     let app_state = AppState {
         db,
         yt,
@@ -835,24 +1052,68 @@ pub fn run() {
         logger,
         mobile,
         discord,
+        allow_real_exit,
+        tray_status_item: Mutex::new(None),
         _instance_guard: instance_guard,
     };
 
     let app = tauri::Builder::default()
         .manage(app_state)
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app_h = window.app_handle();
+                if let Some(state) = app_h.try_state::<AppState>() {
+                    let real_exit = state.allow_real_exit.load(Ordering::SeqCst);
+                    if !real_exit && state.db.is_background_server_enabled() {
+                        if state.mobile.is_desktop_playing() {
+                            // Audio activo en altavoces del PC: ocultar ventana sin cortar la música
+                            api.prevent_close();
+                            let _ = window.hide();
+                            state.logger.info(
+                                "tray",
+                                "Ventana ocultada en bandeja (reproducción activa en PC)",
+                            );
+                        } else {
+                            // Sin audio en PC: destruir WebView2 por completo para bajar RAM a ~20 MB
+                            // mientras el servidor móvil sigue activo en la bandeja del sistema
+                            state.discord.clear_presence();
+                            state.mobile.mark_desktop_closed();
+                            state.logger.info(
+                                "tray",
+                                "Interfaz WebView2 cerrada para ahorrar RAM; servidor móvil activo en bandeja",
+                            );
+                        }
+                    }
+                }
+            }
+        })
         .setup(move |app| {
             let state = app.state::<AppState>();
             let mob = state.mobile.clone();
-            let log_tb = state.logger.clone();
             mob.set_app_handle(app.handle().clone());
+            setup_system_tray(app.handle());
             single_instance::start_wake_listener(&state._instance_guard, app.handle().clone());
-            taskbar_controls::init_taskbar_controls(app.handle().clone(), log_tb);
+
+            if start_in_background {
+                state.logger.info(
+                    "tray",
+                    "Iniciado en modo servidor silencioso (--background), sin procesos WebView2",
+                );
+            } else {
+                create_or_focus_main_window_sync(app.handle());
+            }
+
             tauri::async_runtime::spawn(async move {
                 yt_warm.warm_visitor_id().await;
             });
-            if mob.should_auto_start() {
+            if mob.should_auto_start(start_in_background) {
+                let app_for_mob = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = mob.start().await;
+                    refresh_tray_status(&app_for_mob);
                 });
             }
             Ok(())
@@ -879,6 +1140,7 @@ pub fn run() {
             get_discover_weekly,
             get_user_preferences,
             update_user_preferences,
+            quit_application,
             check_for_updates,
             install_app_update,
             get_artist_profile,
@@ -907,12 +1169,24 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Error inicializando SolarHaze");
 
-    app.run(|app_handle, event| {
-        if let tauri::RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
+            if code.is_none() {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    let real_exit = state.allow_real_exit.load(Ordering::SeqCst);
+                    if !real_exit && state.db.is_background_server_enabled() {
+                        api.prevent_exit();
+                    }
+                }
+            }
+        }
+        tauri::RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppState>() {
+                state.mobile.stop_for_exit();
                 state.discord.shutdown_blocking();
             }
         }
+        _ => {}
     });
 }
 
@@ -1532,12 +1806,12 @@ mod tests {
             }
 
             let cold_cases: Vec<(&str, &str, f64, &str)> = vec![
+                ("Heart Attack Man", "Old Enough 2 Die", 163.0, "ohL9h8zgG9Q"),
                 ("Seto Kazuya", "ブギウギハロウィン-Boogie Woogie Halloween-", 195.0, "2kIegsdRJps"),
                 ("THE DO DO DO's", "Hold me baby,kiss!kiss!kiss!", 200.0, "gGZ_zZsije8"),
                 ("Mild High Club", "Homage", 177.0, "4u7kNELI76A"),
                 ("TV Girl", "Lovers Rock", 214.0, "j_sG_Juncn8"),
                 ("Kaneko Ayano", "Gomenne", 228.0, "bjNKmG5WrPM"),
-                ("XTC", "That's Really Super, Supergirl", 201.0, "4HT7v-orQLw"),
             ];
 
             let local_files_arc = Arc::new(local_files);
@@ -1766,6 +2040,65 @@ window.__runClickToPlaying = async (endpoint) => {
                 println!("[PROXY LOG] [{}] {} | {:?}", entry.level, entry.message, entry.details);
             }
             assert!(status.success(), "Live playback timing benchmark failed");
+        });
+    }
+
+    #[test]
+    #[ignore = "Verify 30/30 chunks past 1MiB without HTTP 403 across 6 real songs"]
+    fn test_v124_rust_stream_stability() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let c_yt = Client::builder().pool_max_idle_per_host(8).build().unwrap();
+            let db = Database::open_in_memory().unwrap();
+            let (port, proxy) = stream_proxy::start_local_audio_server(db.covers_dir.clone(), c_yt.clone())
+                .await
+                .unwrap();
+            let yt = YouTubeEngine::new(c_yt.clone());
+
+            let mut ok_chunks = 0;
+            let mut total_chunks = 0;
+            for (name, ytid) in [
+                ("Old Enough 2 Die", "ohL9h8zgG9Q"),
+                ("Seto Kazuya", "2kIegsdRJps"),
+                ("Hold me baby", "gGZ_zZsije8"),
+                ("Homage", "4u7kNELI76A"),
+                ("Gomenne", "bjNKmG5WrPM"),
+                ("XTC", "4HT7v-orQLw"),
+            ] {
+                let tr = Track {
+                    id: format!("t_{ytid}"),
+                    title: name.into(),
+                    artist: "Test".into(),
+                    album: String::new(),
+                    duration_seconds: 180.0,
+                    cover: None,
+                    file_path: None,
+                    folder_id: None,
+                    is_online: true,
+                    is_spotify: false,
+                    is_download: false,
+                    video_id: Some(ytid.into()),
+                    source: Some("YouTube Music".into()),
+                    format: Some("STREAM".into()),
+                    play_count: 0,
+                    added_at: None,
+                };
+                let res = yt.resolve_stream_with_codec(&db, &proxy, port, &tr, true, Some("aac")).await.unwrap();
+                let mut statuses = Vec::new();
+                for rng in ["bytes=0-", "bytes=0-1048575", "bytes=1048576-", "bytes=1048576-2097151", "bytes=2097152-"] {
+                    total_chunks += 1;
+                    let r = c_yt.get(&res.audio_url).header("Range", rng).send().await.unwrap();
+                    let st = r.status().as_u16();
+                    // 416 es válido si el archivo pesa menos de 2 MiB (ej. Opus)
+                    if st == 200 || st == 206 || st == 416 {
+                        ok_chunks += 1;
+                    }
+                    statuses.push(format!("{rng}=>{st}"));
+                }
+                println!("[STABILITY] {name} (codec={:?}, {}ms): {}", res.codec, res.elapsed_ms, statuses.join(" | "));
+            }
+            println!("=== [STABILITY] SCORE: {ok_chunks}/{total_chunks} ===");
+            assert_eq!(ok_chunks, total_chunks, "Every range chunk past 1MiB must succeed without 403!");
         });
     }
 }

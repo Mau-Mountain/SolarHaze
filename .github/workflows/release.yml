@@ -1,10 +1,17 @@
-name: Release SolarHaze (Windows + Linux)
+name: Release SolarHaze (Windows / Linux)
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Target platform to build"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - linux
+          - windows
 
 permissions:
   contents: write
@@ -12,6 +19,7 @@ permissions:
 jobs:
   build-linux:
     name: Build Linux (AppImage + deb)
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'linux' }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -95,6 +103,7 @@ jobs:
 
   build-windows:
     name: Build Windows (Portable .exe)
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'windows' }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository

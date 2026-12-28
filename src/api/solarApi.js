@@ -39,14 +39,25 @@ export const solarApi = {
   getDiscoverWeekly: (customUrl = null) =>
     tauriInvoke('get_discover_weekly', { customUrl }),
   getUserPreferences: () => tauriInvoke('get_user_preferences'),
-  updateUserPreferences: (discoverPlaylistUrl, youtubeRegion, lyricsLang, uiLang = 'auto', resolvedLang = null) =>
+  updateUserPreferences: (
+    discoverPlaylistUrl,
+    youtubeRegion,
+    lyricsLang,
+    uiLang = 'auto',
+    resolvedLang = null,
+    backgroundServerEnabled = null,
+    launchAtStartup = null
+  ) =>
     tauriInvoke('update_user_preferences', {
       discoverPlaylistUrl,
       youtubeRegion,
       lyricsLang,
       uiLang,
-      resolvedLang
+      resolvedLang,
+      backgroundServerEnabled,
+      launchAtStartup
     }),
+  quitApplication: () => tauriInvoke('quit_application'),
   checkForUpdates: () => tauriInvoke('check_for_updates'),
   installAppUpdate: () => tauriInvoke('install_app_update'),
   getArtistProfile: (artistName, browseId = null) =>

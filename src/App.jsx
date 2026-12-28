@@ -16,7 +16,7 @@ import FullscreenMirage from './components/FullscreenMirage'
 import MobileConnectModal from './components/MobileConnectModal'
 import DiscordSettingsCard from './components/DiscordSettingsCard'
 import DiagnosticsPanel from './components/DiagnosticsPanel'
-import { HeartIcon, RefreshIcon, PlusIcon, DownloadIcon, CheckIcon, BellIcon, CloseIcon } from './components/SolarIcons'
+import { HeartIcon, RefreshIcon, PlusIcon, DownloadIcon, CheckIcon, BellIcon, CloseIcon, ServerIcon, PowerIcon } from './components/SolarIcons'
 import {
   I18nProvider,
   useI18n,
@@ -97,6 +97,8 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
   const [isLoadingDiscover, setIsLoadingDiscover] = useState(false)
   const [customPlaylistUrl, setCustomPlaylistUrl] = useState('')
   const [youtubeRegion, setYoutubeRegion] = useState('US')
+  const [backgroundServerEnabled, setBackgroundServerEnabled] = useState(true)
+  const [launchAtStartup, setLaunchAtStartup] = useState(false)
   const [userPrefs, setUserPrefs] = useState(null)
   const [isSavingPrefs, setIsSavingPrefs] = useState(false)
 
@@ -257,7 +259,15 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
   )
 
   const handleSaveUserPreferences = useCallback(
-    async ({ playlistUrl, region, lang: nextLyricsArg, uiLang: nextUiArg, openDiscover = false } = {}) => {
+    async ({
+      playlistUrl,
+      region,
+      lang: nextLyricsArg,
+      uiLang: nextUiArg,
+      backgroundServer,
+      startup,
+      openDiscover = false
+    } = {}) => {
       if (!isTauriEnv()) return
       setIsSavingPrefs(true)
       try {
@@ -271,12 +281,16 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
           nextRegion,
           nextLyrics,
           nextUi,
-          resolved
+          resolved,
+          backgroundServer !== undefined ? Boolean(backgroundServer) : null,
+          startup !== undefined ? Boolean(startup) : null
         )
         if (saved) {
           setUserPrefs(saved)
           setCustomPlaylistUrl(saved.discover_playlist_url || '')
           setYoutubeRegion(saved.youtube_region || 'US')
+          setBackgroundServerEnabled(saved.background_server_enabled !== false)
+          setLaunchAtStartup(Boolean(saved.launch_at_startup))
           const savedLyrics = saved.lyrics_lang || 'auto'
           const savedUi = saved.ui_lang || 'auto'
           setLyricsLang(savedLyrics)
@@ -286,6 +300,11 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
           if (savedLyrics !== lyricsLang || savedUi !== uiLang) {
             translatedKeyRef.current = ''
             setTranslatedLyrics(null)
+          }
+          if (backgroundServer === true) {
+            setTimeout(() => {
+              solarApi.getMobileStatus().then((st) => st && setMobileStatus(st)).catch(() => {})
+            }, 450)
           }
           if (playlistUrl !== undefined) {
             await loadDiscover(saved.discover_playlist_url || null)
@@ -364,6 +383,8 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
             setUserPrefs(prefs)
             setCustomPlaylistUrl(prefs.discover_playlist_url || '')
             setYoutubeRegion(prefs.youtube_region || 'US')
+            setBackgroundServerEnabled(prefs.background_server_enabled !== false)
+            setLaunchAtStartup(Boolean(prefs.launch_at_startup))
             const savedUi = prefs.ui_lang || 'auto'
             const savedLyrics = prefs.lyrics_lang || 'auto'
             setUiLang(savedUi)
@@ -1468,7 +1489,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-[14px] font-extrabold text-white">{t('set_upd_title')}</p>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-white/12 border border-white/20 text-white/90">
-                          v{userPrefs?.app_version || updateInfo?.current_version || '1.2.3'}
+                          v{userPrefs?.app_version || updateInfo?.current_version || '1.2.5'}
                         </span>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-sky-400/18 border border-sky-300/30 text-sky-200">
                           {userPrefs?.platform || updateInfo?.platform || 'desktop'}
@@ -1656,6 +1677,79 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                       <RefreshIcon size={13} />
                       <span>{t('set_cache_clear')}</span>
                     </button>
+                  </div>
+                </div>
+
+                {/* Servidor en segundo plano (Bandeja del sistema, ahorro RAM WebView2 y arranque con Windows) */}
+                <div className="p-4 rounded-[18px] bg-white/[0.08] border border-white/20 flex flex-col gap-3.5 w-full">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <span className="w-8 h-8 rounded-[11px] bg-sky-400/20 border border-sky-300/35 text-sky-200 flex items-center justify-center shrink-0 mt-0.5">
+                        <ServerIcon size={16} />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-[14px] font-extrabold text-white">{t('set_bg_title')}</p>
+                          <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-emerald-500/20 border border-emerald-300/35 text-emerald-200">
+                            {mobileStatus?.running
+                              ? t('set_bg_badge_fixed', {
+                                  https: mobileStatus.https_port || 5281,
+                                  http: mobileStatus.port || 5280
+                                })
+                              : t('set_bg_badge_ready')}
+                          </span>
+                        </div>
+                        <p className="text-[11.5px] text-white/65 mt-0.5 leading-relaxed">
+                          {t('set_bg_sub')}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => solarApi.quitApplication()}
+                      className="px-3.5 py-1.5 rounded-full text-[11.5px] font-bold bg-white/10 hover:bg-rose-500/35 text-white/90 border border-white/18 cursor-pointer inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <PowerIcon size={13} />
+                      <span>{t('set_bg_quit_btn')}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                    <div className="p-3.5 rounded-[14px] bg-black/22 border border-white/14 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] font-bold text-white">{t('set_bg_tray_label')}</p>
+                        <p className="text-[11px] text-white/60 mt-0.5 leading-snug">{t('set_bg_tray_hint')}</p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isSavingPrefs}
+                        onClick={() => handleSaveUserPreferences({ backgroundServer: !backgroundServerEnabled })}
+                        className={`px-3.5 py-1.5 rounded-full text-[11.5px] font-bold cursor-pointer border-none shrink-0 disabled:opacity-55 ${
+                          backgroundServerEnabled ? 'sh-nav-active' : 'bg-white/16 text-white/80'
+                        }`}
+                      >
+                        {backgroundServerEnabled ? t('set_bg_on') : t('set_bg_off')}
+                      </button>
+                    </div>
+
+                    {(userPrefs?.platform === 'windows' || !userPrefs?.platform) && (
+                      <div className="p-3.5 rounded-[14px] bg-black/22 border border-white/14 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-[12.5px] font-bold text-white">{t('set_bg_startup_label')}</p>
+                          <p className="text-[11px] text-white/60 mt-0.5 leading-snug">{t('set_bg_startup_hint')}</p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isSavingPrefs}
+                          onClick={() => handleSaveUserPreferences({ startup: !launchAtStartup })}
+                          className={`px-3.5 py-1.5 rounded-full text-[11.5px] font-bold cursor-pointer border-none shrink-0 disabled:opacity-55 ${
+                            launchAtStartup ? 'sh-nav-active' : 'bg-white/16 text-white/80'
+                          }`}
+                        >
+                          {launchAtStartup ? t('set_bg_on') : t('set_bg_off')}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 

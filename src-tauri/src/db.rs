@@ -380,6 +380,12 @@ impl Database {
             .unwrap_or(false)
     }
 
+    pub fn is_background_server_enabled(&self) -> bool {
+        self.get_setting("background_server_enabled")
+            .map(|v| v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"))
+            .unwrap_or(true)
+    }
+
     pub fn get_user_preferences(&self) -> UserPreferences {
         let discover_playlist_url = self
             .get_setting("discover_playlist_url")
@@ -403,6 +409,8 @@ impl Database {
             youtube_region,
             lyrics_lang,
             ui_lang,
+            background_server_enabled: self.is_background_server_enabled(),
+            launch_at_startup: is_windows_startup_enabled(),
             has_aura_db: self.has_aura_db(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             platform: std::env::consts::OS.to_string(),
@@ -415,6 +423,8 @@ impl Database {
         youtube_region: &str,
         lyrics_lang: &str,
         ui_lang: &str,
+        background_server_enabled: Option<bool>,
+        launch_at_startup: Option<bool>,
     ) -> Result<UserPreferences, String> {
         let clean_url = discover_playlist_url.trim();
         let clean_region = sanitize_region_code(youtube_region);
@@ -424,6 +434,12 @@ impl Database {
         self.set_setting("youtube_region", &clean_region)?;
         self.set_setting("lyrics_lang", &clean_lyrics)?;
         self.set_setting("ui_lang", &clean_ui)?;
+        if let Some(bg) = background_server_enabled {
+            self.set_setting("background_server_enabled", if bg { "1" } else { "0" })?;
+        }
+        if let Some(startup) = launch_at_startup {
+            set_windows_startup_enabled(startup)?;
+        }
         Ok(self.get_user_preferences())
     }
 
@@ -1586,4 +1602,139 @@ mod tests {
         assert!(db.search_local_tracks("   ").unwrap().is_empty());
         assert!(db.search_local_tracks("zzqnoexiste_9f8k4_!!").unwrap().is_empty());
     }
+
+    #[test]
+    fn test_background_server_preferences_and_startup_command() {
+        let db = Database::open_in_memory().unwrap();
+        // Por defecto el servidor en segundo plano en bandeja está activado
+        assert!(db.is_background_server_enabled());
+        assert!(db.get_user_preferences().background_server_enabled);
+
+        // Desactivar y verificar persistencia
+        let prefs = db
+            .save_user_preferences("", "US", "auto", "es", Some(false), None)
+            .unwrap();
+        assert!(!prefs.background_server_enabled);
+        assert!(!db.is_background_server_enabled());
+
+        // Guardar otras preferencias sin pasar Some(bg) NO sobrescribe el valor previo
+        let prefs2 = db
+            .save_user_preferences("", "MX", "en", "en", None, None)
+            .unwrap();
+        assert!(!prefs2.background_server_enabled);
+        assert_eq!(prefs2.youtube_region, "MX");
+
+        // Reactivar
+        let prefs3 = db
+            .save_user_preferences("", "US", "auto", "auto", Some(true), None)
+            .unwrap();
+        assert!(prefs3.background_server_enabled);
+
+        let cmd = build_windows_startup_command(Path::new(r"C:\Program Files\SolarHaze\SolarHaze.exe"));
+        assert_eq!(cmd, "\"C:\\Program Files\\SolarHaze\\SolarHaze.exe\" --background");
+    }
+}
+
+pub fn build_windows_startup_command(exe_path: &Path) -> String {
+    let clean = exe_path.to_string_lossy().replace('"', "");
+    format!("\"{clean}\" --background")
+}
+
+#[cfg(windows)]
+pub fn is_windows_startup_enabled() -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    let mut cb_data: u32 = 0;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            w!("SolarHaze"),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut cb_data),
+        )
+    };
+    status == ERROR_SUCCESS && cb_data > 2
+}
+
+#[cfg(not(windows))]
+pub fn is_windows_startup_enabled() -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn set_windows_startup_enabled(enabled: bool) -> Result<bool, String> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    let mut hkey = HKEY::default();
+    let open_status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            Some(0),
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if open_status != ERROR_SUCCESS {
+        return Err(format!(
+            "No se pudo abrir la clave de inicio de Windows (código {})",
+            open_status.0
+        ));
+    }
+
+    let op_res = if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("No se pudo ubicar SolarHaze.exe: {e}"))?;
+        let cmd = build_windows_startup_command(&exe);
+        let wide_bytes: Vec<u8> = cmd
+            .encode_utf16()
+            .chain(std::iter::once(0u16))
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        let st = unsafe {
+            RegSetValueExW(
+                hkey,
+                w!("SolarHaze"),
+                Some(0),
+                REG_SZ,
+                Some(&wide_bytes),
+            )
+        };
+        if st == ERROR_SUCCESS {
+            Ok(true)
+        } else {
+            Err(format!("No se pudo registrar el arranque con Windows (código {})", st.0))
+        }
+    } else {
+        let st = unsafe { RegDeleteValueW(hkey, w!("SolarHaze")) };
+        if st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND {
+            Ok(false)
+        } else {
+            Err(format!("No se pudo quitar el arranque con Windows (código {})", st.0))
+        }
+    };
+
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    op_res
+}
+
+#[cfg(not(windows))]
+pub fn set_windows_startup_enabled(_enabled: bool) -> Result<bool, String> {
+    Ok(false)
 }

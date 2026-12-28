@@ -929,13 +929,19 @@ impl YouTubeEngine {
 
         let cache_key = format!("{}::{}", track.id, normalize_key(&track.artist, &track.title));
 
-        // 2. Caché RAM (0 ms sin re-verificar durante 15 min; YouTube firma URLs por ~6 h)
+        // 2. Caché RAM (0 ms si el buffer ya está activo; al reproducir valida/abre la única conexión `bytes=0-` antes de devolver)
         if !force_fresh {
             let cached_opt = self.cache.lock().ok().and_then(|m| m.get(&cache_key).cloned());
             if let Some(entry) = cached_opt {
                 if entry.inserted_at.elapsed() < STREAM_CACHE_TTL {
                     if let Some((primary, _)) = entry.formats.pick(prefer_opus) {
-                        let ok = if entry.inserted_at.elapsed() > RAM_RECHECK_AFTER {
+                        let primary_token = format!("sh_{}_{}", hash_short(&cache_key), primary.codec);
+                        let ok = if allow_slow_fallback {
+                            proxy
+                                .prime_remote_stream(&primary_token, &primary.url, Some(&primary.mime_type))
+                                .await
+                                .is_ok()
+                        } else if entry.inserted_at.elapsed() > RAM_RECHECK_AFTER {
                             self.check_reachable(&primary.url, true).await
                         } else {
                             true
@@ -956,6 +962,8 @@ impl YouTubeEngine {
                             ) {
                                 return Ok(res);
                             }
+                        } else if let Ok(mut m) = self.cache.lock() {
+                            m.remove(&cache_key);
                         }
                     }
                 }
@@ -1048,12 +1056,78 @@ impl YouTubeEngine {
             }
         }
 
-        let (formats, method) = resolved_pair.ok_or_else(|| {
+        let (mut formats, method) = resolved_pair.ok_or_else(|| {
             format!(
                 "No se pudo extraer audio para \"{}\" (ID {video_id} no disponible y sin copia alternativa)",
                 track.title
             )
         })?;
+
+        let mut token_seed = format!("{cache_key}_{}", t0.elapsed().as_nanos());
+
+        // Para reproducción real (no hover prefetch), abrir y validar la ÚNICA conexión `bytes=0-` hacia el buffer RAM
+        // ANTES de devolver la URL a `<audio>`. Si googlevideo rechaza con 403 en el primer byte, rotamos visitorData
+        // y/o probamos el códec alternativo al instante para no entregar jamás un stream 403 al reproductor.
+        if allow_slow_fallback {
+            let mut primed = false;
+            for prime_try in 0..3 {
+                if let Some((primary, fallback)) = formats.pick(prefer_opus) {
+                    let p_tok = format!("sh_{}_{}", hash_short(&token_seed), primary.codec);
+                    if proxy
+                        .prime_remote_stream(&p_tok, &primary.url, Some(&primary.mime_type))
+                        .await
+                        .is_ok()
+                    {
+                        primed = true;
+                        break;
+                    }
+                    if let Some(fb) = fallback {
+                        let fb_tok = format!("sh_{}_{}", hash_short(&token_seed), fb.codec);
+                        if proxy
+                            .prime_remote_stream(&fb_tok, &fb.url, Some(&fb.mime_type))
+                            .await
+                            .is_ok()
+                        {
+                            let mut only_fb = ExtractedFormats::default();
+                            if fb.codec == "opus" {
+                                only_fb.opus = Some(fb);
+                            } else {
+                                only_fb.aac = Some(fb);
+                            }
+                            formats = only_fb;
+                            primed = true;
+                            break;
+                        }
+                    }
+                }
+                if prime_try < 2 {
+                    self.invalidate_visitor_id();
+                    if let Ok(fresh_fmts) = self.extract_via_innertube_fast(&video_id, prefer_opus).await {
+                        formats = fresh_fmts;
+                        token_seed = format!("{cache_key}_{}_{}", t0.elapsed().as_nanos(), prime_try + 1);
+                    }
+                }
+            }
+            if !primed {
+                // Último intento rápido con yt-dlp antes de fallar
+                if let Ok(ext) = self.extract_via_ytdlp(&video_id, prefer_opus).await {
+                    let y_tok = format!("sh_{}_{}", hash_short(&token_seed), ext.codec);
+                    if proxy
+                        .prime_remote_stream(&y_tok, &ext.url, Some(&ext.mime_type))
+                        .await
+                        .is_ok()
+                    {
+                        let mut only_y = ExtractedFormats::default();
+                        if ext.codec == "opus" {
+                            only_y.opus = Some(ext);
+                        } else {
+                            only_y.aac = Some(ext);
+                        }
+                        formats = only_y;
+                    }
+                }
+            }
+        }
 
         // Guardar en caché RAM
         if let Ok(mut map) = self.cache.lock() {
@@ -1080,7 +1154,6 @@ impl YouTubeEngine {
             );
         }
 
-        let token_seed = format!("{cache_key}_{}", t0.elapsed().as_nanos());
         Self::build_remote_resolution(
             proxy,
             proxy_port,
@@ -1302,35 +1375,44 @@ impl YouTubeEngine {
 
     /// Extracción ultrarrápida directa en Rust vía Innertube VISIONOS (~90-180 ms, HTTP 206 completo).
     /// Extrae simultáneamente Opus/WebM (ideal para Linux WebKitGTK) y AAC-LC/MP4 (ideal para Windows WebView2).
-    /// Si el token visitorData fue rate-limited o la URL devuelve 403, rota visitorData automáticamente y reintenta 1 vez.
+    /// Verifica alcanzabilidad MÁS ALLÁ de 1 MiB (`bytes=1048576-1049599`) para descartar sesiones con bloqueo
+    /// 403-a-1MiB de googlevideo.com, rotando visitorData automáticamente hasta 3 veces si ocurre.
     async fn extract_via_innertube_fast(
         &self,
         video_id: &str,
         prefer_opus: bool,
     ) -> Result<ExtractedFormats, String> {
-        let vid1 = self.get_visitor_id(false).await.unwrap_or_default();
-        match self.extract_via_innertube_once(video_id, &vid1).await {
-            Ok(fmts) => {
-                if let Some((primary, _)) = fmts.pick(prefer_opus) {
-                    if self.check_reachable(&primary.url, true).await {
-                        return Ok(fmts);
+        for attempt in 0..3 {
+            let force_refresh = attempt > 0;
+            if force_refresh {
+                self.invalidate_visitor_id();
+            }
+            let vid = self.get_visitor_id(force_refresh).await.unwrap_or_default();
+            match self.extract_via_innertube_once(video_id, &vid).await {
+                Ok(fmts) => {
+                    if let Some((primary, fallback)) = fmts.pick(prefer_opus) {
+                        if self.check_reachable(&primary.url, true).await {
+                            return Ok(fmts);
+                        }
+                        // Si el códec primario dio 403 pasado 1 MiB pero el alternativo pasa completo, usar solo el sano
+                        if let Some(fb) = fallback {
+                            if self.check_reachable(&fb.url, true).await {
+                                let mut clean = ExtractedFormats::default();
+                                if fb.codec == "opus" {
+                                    clean.opus = Some(fb);
+                                } else {
+                                    clean.aac = Some(fb);
+                                }
+                                return Ok(clean);
+                            }
+                        }
                     }
                 }
-            }
-            Err(e) if e.starts_with("UNPLAYABLE:") => return Err(e),
-            Err(_) => {}
-        }
-
-        // Auto-recuperación: invalidar visitorData agotado, obtener uno fresco y reintentar 1 vez (~120 ms)
-        self.invalidate_visitor_id();
-        let vid2 = self.get_visitor_id(true).await.unwrap_or_default();
-        let fmts2 = self.extract_via_innertube_once(video_id, &vid2).await?;
-        if let Some((primary, _)) = fmts2.pick(prefer_opus) {
-            if self.check_reachable(&primary.url, true).await {
-                return Ok(fmts2);
+                Err(e) if e.starts_with("UNPLAYABLE:") => return Err(e),
+                Err(_) => {}
             }
         }
-        Err("VISIONOS devolvió URL rechazada (HTTP 403) tras rotar visitorData".into())
+        Err("VISIONOS devolvió URL rechazada (HTTP 403 pasado 1 MiB) tras rotar visitorData".into())
     }
 
     async fn extract_via_innertube_once(
@@ -1564,6 +1646,9 @@ impl YouTubeEngine {
         } else {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36"
         };
+
+        // Sondeo ultrarrápido de 1 KB sobre el inicio del stream (el proxy descarga el tema completo
+        // en una sola conexión `bytes=0-` hacia su buffer progresivo en RAM, sin abrir rangos adicionales).
         let mut req = self
             .client
             .get(url)
@@ -1576,10 +1661,7 @@ impl YouTubeEngine {
                 .header("Referer", "https://www.youtube.com/");
         }
         match req.send().await {
-            Ok(r) => {
-                let code = r.status().as_u16();
-                code == 200 || code == 206
-            }
+            Ok(r) => matches!(r.status().as_u16(), 200 | 206),
             Err(_) => !strict,
         }
     }

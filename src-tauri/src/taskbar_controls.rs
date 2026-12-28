@@ -237,6 +237,28 @@ mod imp {
         });
     }
 
+    pub fn focus_main(app: &AppHandle) {
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let hwnd_opt = TASKBAR_STATE.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|s| s.as_ref().map(|st| st.hwnd))
+            });
+            let target = hwnd_opt.or_else(|| {
+                app_clone
+                    .get_webview_window("main")
+                    .and_then(|w| w.hwnd().ok())
+                    .map(|h| HWND(h.0 as *mut c_void))
+            });
+            if let Some(hwnd) = target {
+                unsafe {
+                    force_restore_and_focus(hwnd);
+                }
+            }
+        });
+    }
+
     pub fn minimize_clean(app: &AppHandle) {
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
@@ -463,6 +485,7 @@ mod imp {
                     *slot = None;
                 }
             });
+            single_instance::clear_main_hwnd();
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         }
 
@@ -795,6 +818,20 @@ pub fn update_taskbar_state(app: &AppHandle, is_playing: bool, is_favorite: bool
     imp::update_state(app, is_playing, is_favorite, has_track);
     #[cfg(not(windows))]
     let _ = (app, is_playing, is_favorite, has_track);
+}
+
+pub fn focus_main_window(app: &AppHandle) {
+    #[cfg(windows)]
+    imp::focus_main(app);
+    #[cfg(not(windows))]
+    {
+        use tauri::Manager;
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    }
 }
 
 pub fn minimize_window_clean(app: &AppHandle) {

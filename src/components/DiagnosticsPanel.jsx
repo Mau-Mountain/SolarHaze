@@ -72,7 +72,29 @@ export function diagnoseLogEntry(entry, lang = 'es') {
     }
   }
 
-  if (blob.includes('ffmpeg') || (mod.includes('proxy') && blob.includes('wav'))) {
+  if (
+    blob.includes('media_err_network') ||
+    blob.includes('ffmpegdemuxer') ||
+    blob.includes('pipeline_error_read')
+  ) {
+    return {
+      severity: 'warn',
+      title: isEs
+        ? 'Corte de red o rechazo del servidor de streaming (MEDIA_ERR_NETWORK)'
+        : 'Streaming network cut or upstream rejection (MEDIA_ERR_NETWORK)',
+      cause: isEs
+        ? 'El motor de audio recibió un corte de conexión o un HTTP 403 al solicitar el siguiente bloque de audio al servidor remoto.'
+        : 'The audio engine encountered a network cut or HTTP 403 while fetching the next audio chunk from the remote stream server.',
+      fix: isEs
+        ? 'SolarHaze rota automáticamente el token de sesión y alterna entre AAC y Opus. Si persiste en una pista concreta, prueba "Limpiar caché" o "¿Audio incorrecto? Cambiar fuente".'
+        : 'SolarHaze automatically rotates the session token and alternates between AAC and Opus. If it persists on one specific track, try "Clear cache" or "Wrong audio? Switch source".'
+    }
+  }
+
+  if (
+    (blob.includes('ffmpeg') && !blob.includes('ffmpegdemuxer')) ||
+    (mod.includes('proxy') && blob.includes('wav'))
+  ) {
     return {
       severity: 'warn',
       title: isEs
@@ -398,7 +420,7 @@ export default function DiagnosticsPanel({
       }
       setDiagReport({
         generated_at: new Date().toISOString().slice(11, 19) + ' UTC',
-        app_version: '1.2.3',
+        app_version: '1.2.4',
         os: typeof navigator !== 'undefined' ? navigator.platform || 'browser' : 'browser',
         arch: 'web',
         distro: null,

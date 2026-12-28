@@ -123,6 +123,31 @@ impl MobileServerController {
         }
     }
 
+    pub fn is_desktop_playing(&self) -> bool {
+        self.desktop_state
+            .read()
+            .map(|s| s.is_playing)
+            .unwrap_or(false)
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.active.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    pub fn mark_desktop_closed(&self) {
+        let mut updated: Option<String> = None;
+        if let Ok(mut guard) = self.desktop_state.write() {
+            if guard.is_playing || guard.is_loading {
+                guard.is_playing = false;
+                guard.is_loading = false;
+                updated = serde_json::to_string(&*guard).ok();
+            }
+        }
+        if let Some(json_str) = updated {
+            let _ = self.tx.send(json_str);
+        }
+    }
+
     pub fn set_discover_cache(&self, tracks: Vec<Track>) {
         if let Ok(mut g) = self.discover_cache.write() {
             *g = tracks;
@@ -241,15 +266,9 @@ impl MobileServerController {
         let token = self.get_or_create_token();
         let lan_ip = detect_lan_ipv4();
 
-        let mut bound_listener: Option<TcpListener> = None;
-        for &p in PREFERRED_PORTS {
-            let addr = SocketAddr::from(([0, 0, 0, 0], p));
-            if let Ok(l) = TcpListener::bind(addr).await {
-                bound_listener = Some(l);
-                break;
-            }
-        }
-        let listener = bound_listener.ok_or_else(|| "No se pudo abrir puerto LAN para servidor móvil".to_string())?;
+        let listener = bind_fixed_port_with_retry(PREFERRED_PORTS, &self.logger, "HTTP")
+            .await
+            .ok_or_else(|| "No se pudo abrir puerto LAN para servidor móvil".to_string())?;
         let port = listener
             .local_addr()
             .map_err(|e| e.to_string())?
@@ -261,7 +280,7 @@ impl MobileServerController {
             .build()
             .map_err(|e| e.to_string())?;
 
-        // Preparar CA local + certificado TLS 1.3 para HTTPS seguro (puerto 5281)
+        // Preparar CA local + certificado TLS 1.3 para HTTPS seguro (puerto fijo 5281)
         let ipv4_parsed = lan_ip
             .parse::<std::net::Ipv4Addr>()
             .unwrap_or(std::net::Ipv4Addr::LOCALHOST);
@@ -273,16 +292,11 @@ impl MobileServerController {
             }
         };
 
-        let mut https_listener_opt: Option<TcpListener> = None;
-        if tls_bundle_opt.is_some() {
-            for &hp in PREFERRED_HTTPS_PORTS {
-                let addr = SocketAddr::from(([0, 0, 0, 0], hp));
-                if let Ok(l) = TcpListener::bind(addr).await {
-                    https_listener_opt = Some(l);
-                    break;
-                }
-            }
-        }
+        let https_listener_opt = if tls_bundle_opt.is_some() {
+            bind_fixed_port_with_retry(PREFERRED_HTTPS_PORTS, &self.logger, "HTTPS").await
+        } else {
+            None
+        };
         let https_port = https_listener_opt
             .as_ref()
             .and_then(|l| l.local_addr().ok())
@@ -430,12 +444,30 @@ impl MobileServerController {
         Ok(self.status())
     }
 
-    pub fn should_auto_start(&self) -> bool {
-        self.db.get_setting("mobile_auto_start").as_deref() == Some("1")
+    pub fn should_auto_start(&self, started_in_background: bool) -> bool {
+        if started_in_background {
+            return true;
+        }
+        match self.db.get_setting("mobile_auto_start").as_deref() {
+            Some("1") => true,
+            Some("0") => false,
+            _ => self.db.is_background_server_enabled(),
+        }
     }
 
     pub fn stop(&self) -> MobileServerStatus {
         let _ = self.db.set_setting("mobile_auto_start", "0");
+        self.stop_listeners();
+        self.logger.info("mobile", "Servidor móvil detenido");
+        self.status()
+    }
+
+    /// Detiene listeners al salir del programa SIN desactivar mobile_auto_start en SQLite.
+    pub fn stop_for_exit(&self) {
+        self.stop_listeners();
+    }
+
+    fn stop_listeners(&self) {
         if let Ok(mut guard) = self.active.lock() {
             if let Some(mut srv) = guard.take() {
                 if let Some(tx) = srv.mdns_shutdown_tx.take() {
@@ -450,8 +482,6 @@ impl MobileServerController {
             }
         }
         self.connected_clients.store(0, Ordering::Relaxed);
-        self.logger.info("mobile", "Servidor móvil detenido");
-        self.status()
     }
 
     pub fn push_desktop_state(&self, mut state: MobileDesktopState) {
@@ -899,6 +929,11 @@ async fn api_library(
     if discover.is_empty() {
         let saved_pl = state.db.get_setting("discover_playlist_url");
         if let Ok(dw) = spotify::fetch_discover_weekly(&state.yt.client, saved_pl.as_deref()).await {
+            if !dw.tracks.is_empty() {
+                if let Ok(mut g) = state.discover_cache.write() {
+                    *g = dw.tracks.clone();
+                }
+            }
             discover = dw.tracks;
         }
     }
@@ -1453,4 +1488,90 @@ async fn stream_file_range(path: &std::path::Path, headers: &HeaderMap) -> Respo
         .header(header::CONTENT_LENGTH, total)
         .body(Body::from_stream(stream))
         .unwrap()
+}
+
+fn bind_tcp_listener_std(port: u16) -> std::io::Result<TcpListener> {
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+    // En Unix SO_REUSEADDR permite reutilizar sockets en TIME_WAIT sin secuestrar puertos activos.
+    // En Windows NO activamos SO_REUSEADDR para evitar colisión silenciosa con otro proceso escuchando.
+    #[cfg(unix)]
+    {
+        let _ = socket.set_reuse_address(true);
+    }
+    socket.bind(&addr.into())?;
+    socket.listen(128)?;
+    socket.set_nonblocking(true)?;
+    let std_listener: std::net::TcpListener = socket.into();
+    TcpListener::from_std(std_listener)
+}
+
+/// Intenta fijar el puerto principal (ej. 5280 HTTP / 5281 HTTPS) con reintentos breves (12 × 150 ms = 1,8 s)
+/// para absorber cierres recientes / reinicios rápidos sin saltar a 5282/5283.
+async fn bind_fixed_port_with_retry(
+    ports: &[u16],
+    logger: &DiagLogger,
+    label: &str,
+) -> Option<TcpListener> {
+    if let Some(&primary) = ports.first() {
+        for attempt in 0..12 {
+            if let Ok(listener) = bind_tcp_listener_std(primary) {
+                if attempt > 0 {
+                    logger.info(
+                        "mobile",
+                        &format!(
+                            "Puerto fijo {label} :{primary} asegurado tras {} reintento(s)",
+                            attempt
+                        ),
+                    );
+                }
+                return Some(listener);
+            }
+            if attempt < 11 {
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            }
+        }
+        logger.warn(
+            "mobile",
+            &format!("Puerto fijo {label} :{primary} ocupado por otro proceso tras 1,8 s; probando respaldo"),
+            None,
+        );
+    }
+
+    for &fallback in ports.iter().skip(1) {
+        if let Ok(listener) = bind_tcp_listener_std(fallback) {
+            return Some(listener);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_bind_fixed_port_with_retry_keeps_primary_port() {
+        let tmp_dir = std::env::temp_dir().join("solarhaze-test-port-retry");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let logger = DiagLogger::new(&tmp_dir);
+
+        // Reservar un puerto efímero y liberarlo 300 ms después para simular reinicio rápido
+        let blocker = std::net::TcpListener::bind("0.0.0.0:0").expect("ephemeral bind");
+        let target_port = blocker.local_addr().unwrap().port();
+        let fallback_port = target_port.saturating_add(1);
+
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(blocker);
+        });
+
+        let ports = [target_port, fallback_port, 0];
+        let bound = bind_fixed_port_with_retry(&ports, &logger, "TEST")
+            .await
+            .expect("must bind primary port after release");
+        assert_eq!(bound.local_addr().unwrap().port(), target_port);
+    }
 }

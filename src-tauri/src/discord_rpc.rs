@@ -144,6 +144,18 @@ impl DiscordRpcController {
         let _ = self.tx.send(RpcCommand::UpdatePlayback(payload));
     }
 
+    pub fn clear_presence(&self) {
+        let _ = self.tx.send(RpcCommand::UpdatePlayback(DiscordPlaybackPayload {
+            track: None,
+            is_playing: false,
+            is_loading: false,
+            current_time: 0.0,
+            duration: 0.0,
+            resolved_video_id: None,
+            music_url: None,
+        }));
+    }
+
     pub fn reconnect(&self) {
         let _ = self.tx.send(RpcCommand::Reconnect);
     }
