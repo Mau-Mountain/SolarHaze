@@ -282,6 +282,12 @@ const DICT = {
     mob_status_off: 'Desconectado',
     mob_btn_stop: 'Detener',
     mob_btn_start: 'Activar',
+    mob_auth_direct_title: 'Acceso directo por enlace',
+    mob_auth_direct_sub: 'No requiere QR ni token (listo para portar a app).',
+    mob_auth_direct_badge: 'Sin QR',
+    mob_auth_token_title: 'Token QR requerido',
+    mob_auth_token_sub: 'Solo dispositivos con el enlace del QR pueden entrar.',
+    mob_auth_use_direct: 'Quitar QR',
 
     // DiscordSettingsCard
     dc_title: 'Discord Rich Presence',
@@ -411,6 +417,8 @@ const DICT = {
     toast_mob_started: 'Servidor móvil activo en {url}',
     toast_mob_err: 'Error iniciando servidor móvil: {err}',
     toast_mob_stopped: 'Servidor móvil detenido',
+    toast_mob_token_off: 'Acceso directo activado (ya no necesita QR ni token)',
+    toast_mob_token_on: 'Protección con token QR activada',
     toast_fav_added: 'Guardada "{title}" en Favoritos',
     toast_fav_removed: 'Quitada de Favoritos',
     toast_fav_err: 'Error actualizando favoritos',
@@ -660,6 +668,12 @@ const DICT = {
     mob_status_off: 'Disconnected',
     mob_btn_stop: 'Stop',
     mob_btn_start: 'Start',
+    mob_auth_direct_title: 'Direct link access',
+    mob_auth_direct_sub: 'No QR or token needed (ready to wrap as an app).',
+    mob_auth_direct_badge: 'No QR',
+    mob_auth_token_title: 'QR token required',
+    mob_auth_token_sub: 'Only devices with the QR link can connect.',
+    mob_auth_use_direct: 'Direct link',
 
     // DiscordSettingsCard
     dc_title: 'Discord Rich Presence',
@@ -789,6 +803,8 @@ const DICT = {
     toast_mob_started: 'Mobile server active at {url}',
     toast_mob_err: 'Error starting mobile server: {err}',
     toast_mob_stopped: 'Mobile server stopped',
+    toast_mob_token_off: 'Direct link access enabled (no QR or token needed)',
+    toast_mob_token_on: 'QR token protection enabled',
     toast_fav_added: 'Saved "{title}" to Favorites',
     toast_fav_removed: 'Removed from Favorites',
     toast_fav_err: 'Error updating favorites',

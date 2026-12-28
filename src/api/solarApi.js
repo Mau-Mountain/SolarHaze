@@ -69,6 +69,8 @@ export const solarApi = {
   startMobileServer: () => tauriInvoke('start_mobile_server'),
   stopMobileServer: () => tauriInvoke('stop_mobile_server'),
   getMobileStatus: () => tauriInvoke('get_mobile_status'),
+  setMobileRequireToken: (requireToken) =>
+    tauriInvoke('set_mobile_require_token', { requireToken }),
   pushMobileState: (desktopState) =>
     tauriInvoke('push_mobile_state', { desktopState }).catch(() => {}),
   getDiscordStatus: () => tauriInvoke('get_discord_status'),

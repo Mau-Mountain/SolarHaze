@@ -195,6 +195,8 @@ pub struct MobileServerStatus {
     pub https_ip_display_url: String,
     pub cert_setup_url: String,
     pub token: String,
+    #[serde(default)]
+    pub require_token: bool,
     pub connected_clients: usize,
 }
 

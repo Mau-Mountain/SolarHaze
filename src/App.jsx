@@ -973,6 +973,18 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
     showToast(t('toast_mob_stopped'))
   }, [showToast, t])
 
+  const handleToggleMobileRequireToken = useCallback(
+    async (requireToken) => {
+      if (!isTauriEnv()) return
+      const st = await solarApi.setMobileRequireToken(Boolean(requireToken)).catch(() => null)
+      if (st) {
+        setMobileStatus(st)
+        showToast(st.require_token ? t('toast_mob_token_on') : t('toast_mob_token_off'))
+      }
+    },
+    [showToast, t]
+  )
+
   const handleOpenMobileModal = useCallback(async () => {
     setMobileModalOpen(true)
     if (!isTauriEnv()) return
@@ -1489,7 +1501,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-[14px] font-extrabold text-white">{t('set_upd_title')}</p>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-mono font-bold bg-white/12 border border-white/20 text-white/90">
-                          v{userPrefs?.app_version || updateInfo?.current_version || '1.2.5'}
+                          v{userPrefs?.app_version || updateInfo?.current_version || '1.2.6'}
                         </span>
                         <span className="px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-sky-400/18 border border-sky-300/30 text-sky-200">
                           {userPrefs?.platform || updateInfo?.platform || 'desktop'}
@@ -2003,6 +2015,7 @@ function SolarHazeApp({ uiLang, setUiLang, lyricsLang, setLyricsLang }) {
         onClose={() => setMobileModalOpen(false)}
         onStart={handleStartMobile}
         onStop={handleStopMobile}
+        onToggleRequireToken={handleToggleMobileRequireToken}
       />
 
       {/* Notificación flotante de nueva actualización disponible */}

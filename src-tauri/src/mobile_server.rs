@@ -4,11 +4,11 @@ use crate::logger::DiagLogger;
 use crate::lyrics;
 use crate::mdns::{self, MDNS_HOSTNAME};
 use crate::mobile_html::MOBILE_CLIENT_HTML;
-use crate::models::{MobileDesktopState, MobileServerStatus, Track};
+use crate::models::{ArtistSummary, MobileDesktopState, MobileServerStatus, Track};
 use crate::spotify;
 use crate::stream_proxy::ProxyState;
 use crate::tls_cert;
-use crate::youtube::YouTubeEngine;
+use crate::youtube::{self, YouTubeEngine};
 use axum::{
     body::Body,
     extract::{Path as AxumPath, Query, State},
@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Emitter};
 use tokio::fs::File;
@@ -61,6 +61,7 @@ struct MobileAppState {
     proxy_port: u16,
     http_client: Client,
     token: String,
+    require_token: Arc<AtomicBool>,
     lan_ip: String,
     https_port: u16,
     ca_cert_der: Arc<Vec<u8>>,
@@ -82,6 +83,7 @@ pub struct MobileServerController {
     connected_clients: Arc<AtomicUsize>,
     app_handle: Arc<Mutex<Option<AppHandle>>>,
     discover_cache: Arc<RwLock<Vec<Track>>>,
+    require_token: Arc<AtomicBool>,
     active: Mutex<Option<ActiveServer>>,
 }
 
@@ -95,6 +97,7 @@ impl MobileServerController {
     ) -> Self {
         let (tx, _) = broadcast::channel(64);
         let initial_favs = db.list_favorite_ids();
+        let initial_require_token = db.get_setting("mobile_require_token").as_deref() == Some("1");
         let initial_state = MobileDesktopState {
             favorite_ids: initial_favs,
             volume: 0.5,
@@ -113,8 +116,25 @@ impl MobileServerController {
             connected_clients: Arc::new(AtomicUsize::new(0)),
             app_handle: Arc::new(Mutex::new(None)),
             discover_cache: Arc::new(RwLock::new(vec![])),
+            require_token: Arc::new(AtomicBool::new(initial_require_token)),
             active: Mutex::new(None),
         }
+    }
+
+    pub fn set_require_token(&self, required: bool) -> MobileServerStatus {
+        self.require_token.store(required, Ordering::SeqCst);
+        let _ = self
+            .db
+            .set_setting("mobile_require_token", if required { "1" } else { "0" });
+        self.logger.info(
+            "mobile",
+            if required {
+                "Acceso móvil configurado: requiere token QR"
+            } else {
+                "Acceso móvil configurado: acceso directo solo por enlace (sin QR)"
+            },
+        );
+        self.status()
     }
 
     pub fn set_app_handle(&self, handle: AppHandle) {
@@ -180,10 +200,21 @@ impl MobileServerController {
 
     pub fn status(&self) -> MobileServerStatus {
         let count = self.connected_clients.load(Ordering::Relaxed);
+        let req_tok = self.require_token.load(Ordering::Relaxed);
         if let Ok(guard) = self.active.lock() {
             if let Some(ref srv) = *guard {
+                let tok_suffix = if req_tok {
+                    format!("/?t={}", srv.token)
+                } else {
+                    String::new()
+                };
+                let cert_suffix = if req_tok {
+                    format!("?t={}", srv.token)
+                } else {
+                    String::new()
+                };
                 let mdns_display = format!("http://{MDNS_HOSTNAME}:{}", srv.port);
-                let mdns_full = format!("http://{MDNS_HOSTNAME}:{}/?t={}", srv.port, srv.token);
+                let mdns_full = format!("http://{MDNS_HOSTNAME}:{}{tok_suffix}", srv.port);
                 let https_host = if srv.mdns_active { MDNS_HOSTNAME } else { &srv.lan_ip };
                 let https_display = if srv.https_active {
                     format!("https://{https_host}:{}", srv.https_port)
@@ -191,7 +222,7 @@ impl MobileServerController {
                     String::new()
                 };
                 let https_full = if srv.https_active {
-                    format!("https://{https_host}:{}/?t={}", srv.https_port, srv.token)
+                    format!("https://{https_host}:{}{tok_suffix}", srv.https_port)
                 } else {
                     String::new()
                 };
@@ -201,18 +232,18 @@ impl MobileServerController {
                     String::new()
                 };
                 let https_ip_full = if srv.https_active {
-                    format!("https://{}:{}/?t={}", srv.lan_ip, srv.https_port, srv.token)
+                    format!("https://{}:{}{tok_suffix}", srv.lan_ip, srv.https_port)
                 } else {
                     String::new()
                 };
                 let cert_host = if srv.mdns_active { MDNS_HOSTNAME } else { &srv.lan_ip };
-                let cert_setup = format!("http://{cert_host}:{}/seguro?t={}", srv.port, srv.token);
+                let cert_setup = format!("http://{cert_host}:{}/seguro{cert_suffix}", srv.port);
                 return MobileServerStatus {
                     running: true,
                     port: srv.port,
                     https_port: srv.https_port,
                     lan_ip: srv.lan_ip.clone(),
-                    url: format!("http://{}:{}/?t={}", srv.lan_ip, srv.port, srv.token),
+                    url: format!("http://{}:{}{tok_suffix}", srv.lan_ip, srv.port),
                     display_url: format!("http://{}:{}", srv.lan_ip, srv.port),
                     mdns_host: MDNS_HOSTNAME.into(),
                     mdns_url: mdns_full,
@@ -225,6 +256,7 @@ impl MobileServerController {
                     https_ip_display_url: https_ip_display,
                     cert_setup_url: cert_setup,
                     token: srv.token.clone(),
+                    require_token: req_tok,
                     connected_clients: count,
                 };
             }
@@ -249,6 +281,7 @@ impl MobileServerController {
             https_ip_display_url: String::new(),
             cert_setup_url: String::new(),
             token: tok,
+            require_token: req_tok,
             connected_clients: 0,
         }
     }
@@ -318,6 +351,7 @@ impl MobileServerController {
             proxy_port: self.proxy_port,
             http_client,
             token: token.clone(),
+            require_token: self.require_token.clone(),
             lan_ip: lan_ip.clone(),
             https_port,
             ca_cert_der,
@@ -343,6 +377,7 @@ impl MobileServerController {
             .route("/api/events", get(api_events))
             .route("/api/library", get(api_library))
             .route("/api/search", get(api_search))
+            .route("/api/artist", get(api_artist))
             .route("/api/lyrics", get(api_lyrics))
             .route("/api/cover", get(api_cover))
             .route("/api/local-cover/:name", get(api_local_cover))
@@ -518,18 +553,29 @@ fn rewrite_track_for_mobile_opt(opt: &mut Option<Track>) {
     }
 }
 
-fn rewrite_track_for_mobile(t: &mut Track) {
-    if let Some(ref cov) = t.cover {
-        if cov.starts_with("http://127.0.0.1:") {
-            if let Some(idx) = cov.find("/cover/") {
-                let name = &cov[idx + 7..];
-                t.cover = Some(format!("/api/local-cover/{name}"));
-            } else if let Some(idx) = cov.find("/local?p=") {
-                let tail = &cov[idx + 9..];
-                t.cover = Some(format!("/api/local-file?p={tail}"));
+fn rewrite_cover_url_for_mobile(cov: &mut Option<String>) {
+    if let Some(ref c) = cov {
+        if c.starts_with("http://127.0.0.1:") {
+            if let Some(idx) = c.find("/cover/") {
+                let name = &c[idx + 7..];
+                *cov = Some(format!("/api/local-cover/{name}"));
+            } else if let Some(idx) = c.find("/local?p=") {
+                let tail = &c[idx + 9..];
+                *cov = Some(format!("/api/local-file?p={tail}"));
             }
         }
     }
+}
+
+fn rewrite_track_for_mobile(t: &mut Track) {
+    rewrite_cover_url_for_mobile(&mut t.cover);
+}
+
+fn check_auth_req(state: &MobileAppState, headers: &HeaderMap, query_token: Option<&str>) -> bool {
+    if !state.require_token.load(Ordering::Relaxed) {
+        return true;
+    }
+    check_auth(headers, query_token, &state.token)
 }
 
 fn check_auth(headers: &HeaderMap, query_token: Option<&str>, expected: &str) -> bool {
@@ -567,6 +613,14 @@ struct TokenQuery {
 #[derive(Deserialize)]
 struct SearchQuery {
     q: Option<String>,
+    t: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ArtistQuery {
+    name: Option<String>,
+    #[serde(rename = "browseId")]
+    browse_id: Option<String>,
     t: Option<String>,
 }
 
@@ -657,11 +711,19 @@ async fn serve_cert_setup_page(
         .and_then(|h| h.split(':').next())
         .filter(|h| !h.is_empty())
         .unwrap_or(MDNS_HOSTNAME);
-    let https_target = format!(
-        "https://{host}:{}/?t={}",
-        if state.https_port > 0 { state.https_port } else { 5281 },
-        urlencoding::encode(tok)
-    );
+    let req_tok = state.require_token.load(Ordering::Relaxed);
+    let https_target = if req_tok {
+        format!(
+            "https://{host}:{}/?t={}",
+            if state.https_port > 0 { state.https_port } else { 5281 },
+            urlencoding::encode(tok)
+        )
+    } else {
+        format!(
+            "https://{host}:{}/",
+            if state.https_port > 0 { state.https_port } else { 5281 }
+        )
+    };
     let (html_lang, page_title, heading, subtitle, dl_btn, android_h, android_s1, android_s2, android_s3, ios_h, ios_s1, ios_s2, open_btn, footer) = if is_es {
         (
             "es",
@@ -785,11 +847,17 @@ async fn serve_manifest(
     State(state): State<MobileAppState>,
     Query(q): Query<TokenQuery>,
 ) -> impl IntoResponse {
+    let req_tok = state.require_token.load(Ordering::Relaxed);
     let tok = q.t.unwrap_or_else(|| state.token.clone());
+    let start_url = if req_tok {
+        format!("/?t={tok}")
+    } else {
+        "/".to_string()
+    };
     let manifest = json!({
         "name": "SolarHaze",
         "short_name": "SolarHaze",
-        "start_url": format!("/?t={tok}"),
+        "start_url": start_url,
         "display": "standalone",
         "orientation": "portrait",
         "background_color": "#091b2c",
@@ -826,7 +894,7 @@ async fn serve_index(
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         let is_es = prefers_spanish(&headers, &state);
         let (title, msg) = if is_es {
             ("SolarHaze Móvil", "Escanea el código QR desde SolarHaze en tu PC para autorizar este dispositivo.")
@@ -839,16 +907,17 @@ async fn serve_index(
         )
             .into_response();
     }
-    let cookie = format!(
-        "sh_mobile_tok={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000",
-        state.token
-    );
-    Response::builder()
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::SET_COOKIE, cookie)
-        .body(Body::from(MOBILE_CLIENT_HTML))
-        .unwrap()
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8");
+    if state.require_token.load(Ordering::Relaxed) {
+        let cookie = format!(
+            "sh_mobile_tok={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000",
+            state.token
+        );
+        builder = builder.header(header::SET_COOKIE, cookie);
+    }
+    builder.body(Body::from(MOBILE_CLIENT_HTML)).unwrap()
 }
 
 async fn api_state(
@@ -856,7 +925,7 @@ async fn api_state(
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let snap = state
@@ -879,7 +948,7 @@ async fn api_events(
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     state.connected_clients.fetch_add(1, Ordering::Relaxed);
@@ -912,7 +981,7 @@ async fn api_library(
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let mut favorites = state.db.list_favorites().unwrap_or_default();
@@ -965,23 +1034,130 @@ async fn api_search(
     headers: HeaderMap,
     Query(q): Query<SearchQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let term = q.q.unwrap_or_default();
-    let mut local_tracks = state.db.search_local_tracks(&term).unwrap_or_default();
-    let (mut online_tracks, _, _) = state.yt.search_music(&term).await.unwrap_or_default();
+    let term = q.q.unwrap_or_default().trim().to_string();
+    if term.is_empty() {
+        return Json(json!({
+            "local_tracks": [],
+            "online_tracks": [],
+            "online_artists": [],
+            "online_albums": [],
+            "online_error": null,
+        }))
+        .into_response();
+    }
+
+    let db_local = state.db.clone();
+    let term_local = term.clone();
+    let mut local_tracks = tokio::task::spawn_blocking(move || db_local.search_local_tracks(&term_local))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or_default();
+
+    let (mut online_tracks, mut online_artists, online_albums, online_error) =
+        match state.yt.search_music(&term).await {
+            Ok((t, a, al)) => (t, a, al, None),
+            Err(e) => (vec![], vec![], vec![], Some(e)),
+        };
+
+    // Unificar carátula/duración canónica si ya está descargada localmente
+    for t in &mut online_tracks {
+        if let Some((_, _, _, dl_cov, dl_dur)) =
+            state
+                .db
+                .find_local_download_meta(&t.artist, &t.title, t.video_id.as_deref())
+        {
+            if let Some(cov) = dl_cov {
+                if !youtube::is_youtube_video_thumb(Some(cov.as_str())) {
+                    t.cover = Some(cov);
+                }
+            }
+            if dl_dur > 0.5 {
+                t.duration_seconds = dl_dur;
+            }
+        }
+    }
+
+    // Incluir artistas locales coincidentes si no aparecen ya en los resultados online
+    let term_low = term.to_lowercase();
+    let mut seen_artists: std::collections::HashSet<String> = online_artists
+        .iter()
+        .map(|a| a.name.trim().to_lowercase())
+        .collect();
+    for lt in &local_tracks {
+        let a_name = lt.artist.trim();
+        let a_low = a_name.to_lowercase();
+        if !a_name.is_empty() && a_low.contains(&term_low) && seen_artists.insert(a_low) {
+            let mut thumb = lt.cover.clone();
+            rewrite_cover_url_for_mobile(&mut thumb);
+            online_artists.push(ArtistSummary {
+                name: a_name.to_string(),
+                browse_id: None,
+                thumbnail: thumb,
+                subscribers: None,
+                is_online: false,
+                track_count: 1,
+            });
+        }
+    }
+
     for t in &mut local_tracks {
         rewrite_track_for_mobile(t);
     }
     for t in &mut online_tracks {
         rewrite_track_for_mobile(t);
     }
+    for a in &mut online_artists {
+        rewrite_cover_url_for_mobile(&mut a.thumbnail);
+    }
+
     Json(json!({
         "local_tracks": local_tracks,
         "online_tracks": online_tracks,
+        "online_artists": online_artists,
+        "online_albums": online_albums,
+        "online_error": online_error,
     }))
     .into_response()
+}
+
+async fn api_artist(
+    State(state): State<MobileAppState>,
+    headers: HeaderMap,
+    Query(q): Query<ArtistQuery>,
+) -> impl IntoResponse {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let name = q.name.unwrap_or_default().trim().to_string();
+    let browse_id = q
+        .browse_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if name.is_empty() && browse_id.is_none() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+
+    match spotify::fetch_artist_profile(&state.yt, &state.db, &name, browse_id.as_deref()).await {
+        Ok(mut prof) => {
+            rewrite_cover_url_for_mobile(&mut prof.avatar);
+            rewrite_cover_url_for_mobile(&mut prof.banner);
+            for t in &mut prof.songs {
+                rewrite_track_for_mobile(t);
+            }
+            Json(prof).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_lyrics(
@@ -989,7 +1165,7 @@ async fn api_lyrics(
     headers: HeaderMap,
     Query(q): Query<LyricsQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let title = q.title.unwrap_or_default();
@@ -1045,7 +1221,7 @@ async fn api_cover(
     headers: HeaderMap,
     Query(q): Query<CoverQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(url) = q.url else {
@@ -1090,7 +1266,7 @@ async fn api_local_cover(
     AxumPath(name): AxumPath<String>,
     Query(q): Query<TokenQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if name.contains("..") || name.contains('/') || name.contains('\\') {
@@ -1113,7 +1289,7 @@ async fn api_local_file(
     headers: HeaderMap,
     Query(q): Query<LocalFileQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Ok(bytes) = URL_SAFE_NO_PAD.decode(q.p.as_bytes()) else {
@@ -1130,7 +1306,7 @@ async fn api_audio(
     headers: HeaderMap,
     Query(q): Query<AudioQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let id = q.id.unwrap_or_default();
@@ -1254,7 +1430,7 @@ async fn api_download(
     headers: HeaderMap,
     Query(q): Query<AudioQuery>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let id = q.id.unwrap_or_default();
@@ -1367,7 +1543,7 @@ async fn api_command(
     Query(q): Query<TokenQuery>,
     Json(payload): Json<Value>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if let Ok(guard) = state.app_handle.lock() {
@@ -1384,7 +1560,7 @@ async fn api_toggle_favorite(
     Query(q): Query<TokenQuery>,
     Json(track): Json<Track>,
 ) -> impl IntoResponse {
-    if !check_auth(&headers, q.t.as_deref(), &state.token) {
+    if !check_auth_req(&state, &headers, q.t.as_deref()) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let added = match state.db.toggle_favorite(&track) {
@@ -1573,5 +1749,180 @@ mod tests {
             .await
             .expect("must bind primary port after release");
         assert_eq!(bound.local_addr().unwrap().port(), target_port);
+    }
+
+    #[test]
+    fn test_mobile_html_has_voice_search_artist_profile_and_zero_emojis() {
+        assert!(MOBILE_CLIENT_HTML.contains("id=\"btnVoiceMic\""));
+        assert!(!MOBILE_CLIENT_HTML.contains("id=\"btnVoiceLang\""));
+        assert!(!MOBILE_CLIENT_HTML.contains("id=\"btnModePc\""));
+        assert!(!MOBILE_CLIENT_HTML.contains("id=\"pcVolRow\""));
+        assert!(MOBILE_CLIENT_HTML.contains("en-US"));
+        assert!(MOBILE_CLIENT_HTML.contains("SpeechRecognition"));
+        assert!(MOBILE_CLIENT_HTML.contains("id=\"view-artist\""));
+        assert!(MOBILE_CLIENT_HTML.contains("/api/artist?"));
+        assert!(MOBILE_CLIENT_HTML.contains("online_artists"));
+        // Garantizar 0 emojis en la interfaz móvil
+        for ch in MOBILE_CLIENT_HTML.chars() {
+            let cp = ch as u32;
+            assert!(
+                !(0x1F300..=0x1FAFF).contains(&cp),
+                "Emoji no permitido encontrado en MOBILE_CLIENT_HTML: U+{cp:04X}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_mobile_api_search_returns_artists_and_artist_endpoint_works() {
+        use axum::body::to_bytes;
+        use tower::ServiceExt;
+
+        let db = Arc::new(Database::open_in_memory().unwrap());
+        db.upsert_tracks_batch(&[Track {
+            id: "loc_tvg_1".into(),
+            title: "Lovers Rock".into(),
+            artist: "TV Girl".into(),
+            album: "French Exit".into(),
+            duration_seconds: 213.0,
+            cover: Some("http://127.0.0.1:50000/cover/sample.jpg".into()),
+            file_path: Some("/music/tvgirl.mp3".into()),
+            folder_id: Some(1),
+            is_online: false,
+            is_spotify: false,
+            is_download: false,
+            video_id: None,
+            source: Some("Local".into()),
+            format: Some("MP3".into()),
+            play_count: 1,
+            added_at: None,
+        }])
+        .unwrap();
+
+        let client = Client::builder().build().unwrap();
+        let (proxy_port, proxy) =
+            crate::stream_proxy::start_local_audio_server(db.covers_dir.clone(), client.clone())
+                .await
+                .unwrap();
+        let yt = YouTubeEngine::new(client.clone());
+        let (tx, _) = broadcast::channel(8);
+
+        let require_token = Arc::new(AtomicBool::new(false));
+        let state = MobileAppState {
+            db,
+            yt,
+            proxy,
+            proxy_port,
+            http_client: client,
+            token: "testtok99".into(),
+            require_token: require_token.clone(),
+            lan_ip: "127.0.0.1".into(),
+            https_port: 5281,
+            ca_cert_der: Arc::new(vec![]),
+            desktop_state: Arc::new(RwLock::new(MobileDesktopState::default())),
+            tx,
+            connected_clients: Arc::new(AtomicUsize::new(0)),
+            app_handle: Arc::new(Mutex::new(None)),
+            discover_cache: Arc::new(RwLock::new(vec![])),
+        };
+
+        let app = Router::new()
+            .route("/", get(serve_index))
+            .route("/manifest.webmanifest", get(serve_manifest))
+            .route("/api/search", get(api_search))
+            .route("/api/artist", get(api_artist))
+            .with_state(state);
+
+        // 1. En modo enlace directo (require_token=false, por defecto), / y /api/search responden 200 SIN ?t=
+        let direct_index = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(direct_index.status(), StatusCode::OK);
+
+        let manifest_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/manifest.webmanifest")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let manifest_body = to_bytes(manifest_resp.into_body(), 1024 * 64).await.unwrap();
+        let manifest_json: Value = serde_json::from_slice(&manifest_body).unwrap();
+        assert_eq!(manifest_json.get("start_url").and_then(|v| v.as_str()), Some("/"));
+
+        let search_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/search?q=TV%20Girl")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(search_resp.status(), StatusCode::OK);
+        let search_body = to_bytes(search_resp.into_body(), 2 * 1024 * 1024).await.unwrap();
+        let search_json: Value = serde_json::from_slice(&search_body).unwrap();
+        assert!(search_json.get("local_tracks").and_then(|v| v.as_array()).is_some());
+        assert!(search_json.get("online_tracks").and_then(|v| v.as_array()).is_some());
+        let artists = search_json
+            .get("online_artists")
+            .and_then(|v| v.as_array())
+            .expect("online_artists must exist");
+        assert!(!artists.is_empty(), "TV Girl search must return at least 1 artist");
+        assert!(search_json.get("online_albums").and_then(|v| v.as_array()).is_some());
+
+        // 2. Al activar require_token=true en caliente, sin token debe responder 401
+        require_token.store(true, Ordering::SeqCst);
+        let unauth = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/artist?name=TV%20Girl")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. /api/artist con token devuelve perfil completo con canciones y avatar
+        let first_bid = artists
+            .first()
+            .and_then(|a| a.get("browse_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let artist_uri = if !first_bid.is_empty() {
+            format!("/api/artist?name=TV%20Girl&browseId={first_bid}&t=testtok99")
+        } else {
+            "/api/artist?name=TV%20Girl&t=testtok99".to_string()
+        };
+        let artist_resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(&artist_uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(artist_resp.status(), StatusCode::OK);
+        let artist_body = to_bytes(artist_resp.into_body(), 2 * 1024 * 1024).await.unwrap();
+        let artist_json: Value = serde_json::from_slice(&artist_body).unwrap();
+        assert_eq!(artist_json.get("not_found").and_then(|v| v.as_bool()), Some(false));
+        let songs = artist_json
+            .get("songs")
+            .and_then(|v| v.as_array())
+            .expect("artist songs array");
+        assert!(!songs.is_empty(), "TV Girl artist profile must include songs");
     }
 }

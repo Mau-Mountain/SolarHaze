@@ -117,8 +117,8 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       overflow: hidden;
     }
     .cover-stage {
-      width: min(72vw, 34dvh, 286px);
-      height: min(72vw, 34dvh, 286px);
+      width: min(78vw, 38dvh, 316px);
+      height: min(78vw, 38dvh, 316px);
       border-radius: 26px;
       overflow: hidden;
       flex-shrink: 0;
@@ -159,13 +159,26 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     }
     .track-artist {
       margin: 2px 0 0;
+      padding: 0;
+      border: none;
+      background: transparent;
+      max-width: 100%;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
       font-size: 13px;
       font-weight: 700;
       color: var(--accent);
+      cursor: pointer;
+      text-align: left;
+    }
+    .track-artist span {
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .track-artist.clickable:active { opacity: 0.72; }
+    .track-artist:not(.clickable) { cursor: default; }
     .status-chip {
       margin-top: 3px;
       display: inline-flex;
@@ -360,16 +373,22 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     .search-box {
       display: flex;
       align-items: center;
-      gap: 9px;
-      height: 42px;
-      padding: 0 14px;
+      gap: 7px;
+      height: 44px;
+      padding: 0 8px 0 13px;
       border-radius: 999px;
       background: rgba(255,255,255,0.15);
       border: 1.5px solid rgba(255,255,255,0.42);
       flex-shrink: 0;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .search-box.voice-active {
+      border-color: rgba(255,94,126,0.92);
+      box-shadow: 0 0 0 3px rgba(255,71,126,0.24);
     }
     .search-box input {
       flex: 1;
+      min-width: 0;
       background: transparent;
       border: none;
       color: #ffffff;
@@ -378,6 +397,366 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       outline: none;
     }
     .search-box input::placeholder { color: rgba(255,255,255,0.68); }
+    .search-clear-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 999px;
+      border: none;
+      background: rgba(255,255,255,0.16);
+      color: rgba(255,255,255,0.88);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .search-clear-btn.hidden { display: none; }
+    .voice-lang-btn {
+      height: 28px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.34);
+      background: rgba(255,255,255,0.12);
+      color: #e0f2fe;
+      font-size: 10.5px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+    .voice-lang-btn:active { transform: scale(0.92); }
+    .voice-mic-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 999px;
+      border: 1.5px solid rgba(255,255,255,0.42);
+      background: linear-gradient(180deg, rgba(255,255,255,0.24), rgba(56,189,248,0.22));
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: transform 0.15s ease, background 0.2s ease, box-shadow 0.2s ease;
+    }
+    .voice-mic-btn:active { transform: scale(0.9); }
+    .voice-mic-btn.listening {
+      border-color: #fda4af;
+      background: linear-gradient(180deg, var(--coral1), var(--coral2));
+      box-shadow: 0 0 0 4px rgba(255,71,126,0.3), 0 6px 16px rgba(255,71,126,0.5);
+      animation: micPulse 1.25s ease-in-out infinite;
+    }
+    @keyframes micPulse {
+      0%, 100% { box-shadow: 0 0 0 2px rgba(255,71,126,0.32), 0 4px 12px rgba(255,71,126,0.45); }
+      50% { box-shadow: 0 0 0 7px rgba(255,71,126,0.14), 0 6px 20px rgba(255,71,126,0.68); }
+    }
+    .voice-banner {
+      margin-top: 8px;
+      padding: 10px 12px;
+      border-radius: 16px;
+      background: linear-gradient(160deg, rgba(255,71,126,0.24), rgba(15,35,68,0.54));
+      border: 1.5px solid rgba(253,164,175,0.55);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .voice-banner.info-mode {
+      background: linear-gradient(160deg, rgba(56,189,248,0.2), rgba(15,35,68,0.54));
+      border-color: rgba(125,211,252,0.5);
+    }
+    .voice-banner.hidden { display: none; }
+    .voice-banner-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .voice-status-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 800;
+      color: #ffffff;
+    }
+    .voice-rec-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ff477e;
+      box-shadow: 0 0 10px #ff477e;
+      animation: micPulse 1s infinite;
+      flex-shrink: 0;
+    }
+    .voice-interim {
+      font-size: 13px;
+      font-weight: 600;
+      color: rgba(255,255,255,0.92);
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .voice-actions-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .mini-pill {
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.38);
+      background: rgba(255,255,255,0.14);
+      color: #ffffff;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .mini-pill.active {
+      background: linear-gradient(180deg, rgba(255,255,255,0.96), rgba(186,230,253,0.88));
+      color: #0b2447;
+      border-color: #ffffff;
+    }
+
+    /* Tarjetas de Artista (circular) y Álbum en búsqueda móvil */
+    .artist-row {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 9px 11px;
+      border-radius: 16px;
+      background: linear-gradient(145deg, rgba(255,255,255,0.14), rgba(15,35,68,0.28));
+      border: 1px solid rgba(255,255,255,0.24);
+      cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.18s ease, background 0.18s ease;
+    }
+    .artist-row:active { transform: scale(0.98); border-color: rgba(125,211,252,0.72); }
+    .artist-avatar-sm {
+      width: 48px;
+      height: 48px;
+      border-radius: 999px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: radial-gradient(circle at 35% 30%, rgba(125,211,252,0.45), rgba(15,35,68,0.85));
+      border: 1.5px solid rgba(255,255,255,0.52);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 17px;
+      font-weight: 900;
+      color: #ffffff;
+    }
+    .artist-avatar-sm img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .artist-tag {
+      display: inline-block;
+      padding: 1.5px 7px;
+      border-radius: 999px;
+      background: rgba(125,211,252,0.2);
+      border: 1px solid rgba(125,211,252,0.38);
+      color: #bae6fd;
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-right: 5px;
+    }
+    .ti-artist-link {
+      display: inline-block;
+      max-width: 100%;
+      color: rgba(186,230,253,0.86);
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 1px;
+      padding: 1px 0;
+      cursor: pointer;
+    }
+    .ti-artist-link:active { color: #ffffff; text-decoration: underline; }
+
+    /* Perfil de Artista móvil (Banner + Avatar circular + Top 30 paginado + Biografía) */
+    .artist-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-shrink: 0;
+    }
+    .back-pill {
+      height: 34px;
+      padding: 0 13px;
+      border-radius: 999px;
+      border: 1.5px solid rgba(255,255,255,0.42);
+      background: rgba(255,255,255,0.14);
+      color: #ffffff;
+      font-size: 12px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .back-pill:active { transform: scale(0.94); }
+    .artist-hero {
+      position: relative;
+      border-radius: 22px;
+      overflow: hidden;
+      border: 1.5px solid rgba(255,255,255,0.42);
+      box-shadow: 0 14px 32px rgba(0,14,38,0.45);
+      min-height: 162px;
+      background: linear-gradient(145deg, rgba(var(--c1),0.42), rgba(11,28,54,0.9));
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      flex-shrink: 0;
+    }
+    .artist-banner-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 24%;
+    }
+    .artist-hero-scrim {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(7,16,32,0.18) 0%, rgba(7,16,32,0.58) 52%, rgba(7,16,32,0.92) 100%);
+    }
+    .artist-hero-inner {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      padding: 14px;
+    }
+    .artist-avatar-lg {
+      width: 68px;
+      height: 68px;
+      border-radius: 999px;
+      overflow: hidden;
+      flex-shrink: 0;
+      border: 2px solid rgba(255,255,255,0.82);
+      box-shadow: 0 8px 22px rgba(0,0,0,0.45);
+      background: radial-gradient(circle at 35% 30%, rgba(125,211,252,0.5), #0f2344);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      font-weight: 900;
+      color: #ffffff;
+    }
+    .artist-avatar-lg img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .artist-hero-meta { min-width: 0; flex: 1; }
+    .artist-name-h {
+      margin: 3px 0 0;
+      font-size: 21px;
+      font-weight: 900;
+      line-height: 1.15;
+      color: #ffffff;
+      text-shadow: 0 2px 12px rgba(0,0,0,0.55);
+      word-break: break-word;
+    }
+    .artist-sub-meta {
+      margin-top: 3px;
+      font-size: 11px;
+      font-weight: 600;
+      color: rgba(224,242,254,0.85);
+    }
+    .artist-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .artist-play-btn {
+      height: 38px;
+      padding: 0 18px;
+      border-radius: 999px;
+      border: 1.5px solid rgba(255,255,255,0.72);
+      background: linear-gradient(180deg, var(--coral1), var(--coral2));
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      box-shadow: 0 8px 20px rgba(255,71,126,0.42);
+    }
+    .artist-shuf-btn {
+      height: 38px;
+      padding: 0 15px;
+      border-radius: 999px;
+      border: 1.5px solid rgba(255,255,255,0.38);
+      background: rgba(255,255,255,0.14);
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+    }
+    .artist-page-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 4px 2px;
+    }
+    .artist-bio-card {
+      border-radius: 18px;
+      background: rgba(8,20,40,0.46);
+      border: 1px solid rgba(255,255,255,0.22);
+      padding: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .artist-bio-text {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: rgba(255,255,255,0.84);
+      white-space: pre-line;
+    }
+    .ti-idx {
+      width: 20px;
+      text-align: right;
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: rgba(255,255,255,0.58);
+      flex-shrink: 0;
+    }
+    .ti-dur {
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: rgba(255,255,255,0.62);
+      flex-shrink: 0;
+    }
+    .row-heart-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 999px;
+      border: none;
+      background: transparent;
+      color: rgba(255,255,255,0.62);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .row-heart-btn.liked { color: #ff5e7e; }
 
     .chips {
       display: flex;
@@ -385,7 +764,9 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       overflow-x: auto;
       flex-shrink: 0;
       padding-bottom: 2px;
+      scrollbar-width: none;
     }
+    .chips::-webkit-scrollbar { display: none; }
     .chip {
       padding: 6px 13px;
       border-radius: 999px;
@@ -496,7 +877,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     }
     .toast {
       position: fixed;
-      top: max(62px, calc(env(safe-area-inset-top) + 52px));
+      top: max(16px, calc(env(safe-area-inset-top) + 8px));
       left: 50%;
       transform: translateX(-50%);
       z-index: 60;
@@ -522,18 +903,6 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
   <audio id="phoneAudio" playsinline preload="auto"></audio>
 
   <div class="shell">
-    <!-- Modo automático: En teléfono <-> Controlar PC -->
-    <div class="mode-switch">
-      <button type="button" class="mode-btn active" id="btnModePhone">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
-        <span id="lblModePhone">On Phone</span>
-      </button>
-      <button type="button" class="mode-btn" id="btnModePc">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-        <span id="lblModePc">Control PC</span>
-      </button>
-    </div>
-
     <div class="views">
       <!-- 1. PLAYER (Calce exacto sin scroll) -->
       <section class="view active" id="view-player">
@@ -544,10 +913,12 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
         <div class="track-header">
           <div class="track-meta">
             <h1 class="track-title" id="trackTitle">Sin reproducción activa</h1>
-            <p class="track-artist" id="trackArtist">Elige una canción en Buscar o Biblio</p>
+            <button type="button" class="track-artist" id="trackArtist">
+              <span id="trackArtistText">Elige una canción en Buscar o Biblio</span>
+            </button>
             <div class="status-chip">
               <span class="dot-live" id="statusDot"></span>
-              <span id="statusLabel">Conectado · SolarHaze LAN</span>
+              <span id="statusLabel">SolarHaze · Audio HD</span>
             </div>
           </div>
           <div class="track-actions">
@@ -585,26 +956,58 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="16.6" y="5.5" width="2.4" height="13" rx="1.2"/><path d="M5.8 6.5c0-.98 1.08-1.58 1.92-1.07l7.2 4.42c.78.48.78 1.62 0 2.1l-7.2 4.42c-.84.51-1.92-.09-1.92-1.07V6.5z"/></svg>
           </button>
           <button type="button" class="ctrl-btn" id="btnRepeat" aria-label="Repetir">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 4.5l3 3-3 3M4 11V9.5A2 2 0 0 1 6 7.5h14M7 19.5l-3-3 3-3M20 13v1.5a2 2 0 0 1-2 2H4"/></svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 4.5l3 3-3 3M4 11V9.5A2 2 0 0 1 6 7.5h14M7 19.5l-3-3 3-3M20 13v1.5a2 2 0 0 1-2 2H4"/><circle id="repeatOneDot" cx="12" cy="12" r="2.5" fill="currentColor" style="display:none;"/></svg>
           </button>
-        </div>
-
-        <div class="vol-row hidden" id="pcVolRow">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M4.5 9.5h3.8l4.7-4v13l-4.7-4H4.5a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z"/></svg>
-          <input type="range" class="scrub-range" id="pcVolRange" min="0" max="100" value="50" />
-          <span id="pcVolPct" style="font-size:11px;font-family:monospace;width:32px;text-align:right;">50%</span>
         </div>
       </section>
 
-      <!-- 2. BUSCAR -->
+      <!-- 2. BUSCAR (Texto + Dictado por Voz en Inglés + Artistas/Canciones/Álbumes) -->
       <section class="view" id="view-search">
-        <div class="search-box">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2.2"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.6 15.6L20.5 20.5" stroke-linecap="round"/></svg>
-          <input type="text" id="searchInput" placeholder="Buscar canciones o artistas..." autocomplete="off" />
+        <div class="search-box" id="searchBox">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2.2" style="flex-shrink:0;"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.6 15.6L20.5 20.5" stroke-linecap="round"/></svg>
+          <input type="text" id="searchInput" placeholder="Buscar canciones o artistas..." autocomplete="off" enterkeyhint="search" />
+          <button type="button" class="search-clear-btn hidden" id="btnSearchClear" aria-label="Limpiar búsqueda">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+          <button type="button" class="voice-mic-btn" id="btnVoiceMic" aria-label="Buscar por voz" title="Buscar por voz">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7"/></svg>
+          </button>
         </div>
+
+        <div class="voice-banner hidden" id="voiceBanner">
+          <div class="voice-banner-top">
+            <div class="voice-status-row">
+              <span class="voice-rec-dot" id="voiceRecDot"></span>
+              <span id="voiceStatusText">Escuchando...</span>
+            </div>
+            <button type="button" class="mini-pill" id="btnVoiceStop">Detener</button>
+          </div>
+          <div class="voice-interim" id="voiceInterim"></div>
+          <div class="voice-actions-row" id="voiceActionsRow"></div>
+        </div>
+
+        <div class="chips hidden" id="searchFilterChips" style="margin-top:8px;display:none;">
+          <button type="button" class="chip active" data-stab="all" id="chipSearchAll">Todo</button>
+          <button type="button" class="chip" data-stab="artists" id="chipSearchArtists">Artistas</button>
+          <button type="button" class="chip" data-stab="songs" id="chipSearchSongs">Canciones</button>
+          <button type="button" class="chip" data-stab="albums" id="chipSearchAlbums">Álbumes</button>
+        </div>
+
         <div class="scroll-panel" id="searchResults" style="margin-top:10px;">
-          <p style="text-align:center;color:rgba(255,255,255,0.62);font-size:13px;margin-top:28px;">Escribe para buscar en tu biblioteca y YouTube Music.</p>
+          <p style="text-align:center;color:rgba(255,255,255,0.62);font-size:13px;margin-top:28px;">Escribe o toca el micrófono para buscar en tu biblioteca y YouTube Music.</p>
         </div>
+      </section>
+
+      <!-- 2B. PERFIL DE ARTISTA (Banner + Avatar circular + Top 30 paginado + Biografía verificada) -->
+      <section class="view" id="view-artist">
+        <div class="artist-topbar">
+          <button type="button" class="back-pill" id="btnArtistBack">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>
+            <span id="lblArtistBack">Volver</span>
+          </button>
+          <span id="lblArtistProfileTop" style="font-size:11.5px;font-weight:700;color:rgba(255,255,255,0.72);">Perfil de Artista</span>
+        </div>
+        <div class="scroll-panel" id="artistScroll"></div>
       </section>
 
       <!-- 3. LETRAS TRADUCIDAS + COLA -->
@@ -667,12 +1070,12 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     const authHeaders = TOKEN ? { 'X-Solar-Token': TOKEN } : {};
     const audio = document.getElementById('phoneAudio');
 
-    let mode = 'phone'; // 'phone' | 'pc'
-    let pcState = { current_track: null, is_playing: false, is_loading: false, current_time: 0, duration: 0, volume: 0.5, shuffle: false, repeat_mode: 'off', queue: [], queue_index: -1, favorite_ids: [], ui_lang: null, lyrics_lang: null };
     let phoneTrack = null;
     let phoneQueue = [];
     let phoneIdx = -1;
     let phoneLoading = false;
+    let phoneShuffle = false;
+    let phoneRepeat = 'off'; // 'off' | 'all' | 'one'
     let isConnected = true;
     let favSet = new Set();
     let libCache = null;
@@ -682,13 +1085,21 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     let lyricData = null;
     let lastAutoScrollIdx = -1;
     let manualScrollUntil = 0;
-    let pcBaseTime = 0;
-    let pcBaseAt = Date.now();
     let isScrubbing = false;
     let activeBgLayer = 0;
     let lastPaletteSig = '';
     let lastCoverColorUrl = '';
     const coverPalCache = new Map();
+    let speechRec = null;
+    let isListeningVoice = false;
+    let voiceCapturedText = '';
+    let searchBundle = null;
+    let searchFilterTab = 'all';
+    let searchReqToken = 0;
+    let currentTab = 'player';
+    let prevTabBeforeArtist = 'search';
+    let artistReqToken = 0;
+    let artistViewState = { name: '', browseId: null, loading: false, profile: null, error: null, page: 0 };
 
     // Auto-detect phone language (ES / EN) and stay in sync with desktop UI & lyrics language
     const I18N = {
@@ -698,13 +1109,62 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
         modePc: 'Controlar PC',
         noTrack: 'Sin reproducción activa',
         pickTrack: 'Elige una canción en Buscar o Biblio',
-        reconnecting: 'Reconectando con SolarHaze en PC...',
-        statusPhone: 'Audio en tu teléfono · LAN 0 ms',
-        statusPc: 'Controlando SolarHaze en tu PC',
-        searchPlaceholder: 'Buscar canciones o artistas...',
-        searchPrompt: 'Escribe para buscar en tu biblioteca y YouTube Music.',
+        statusOnline: 'SolarHaze · Audio HD',
+        reconnecting: 'Reconectando con el servidor...',
+        voiceListening: 'Escuchando...',
+        shuffleOn: 'Aleatorio activado',
+        shuffleOff: 'Aleatorio desactivado',
+        repeatOff: 'Repetición desactivada',
+        repeatAll: 'Repetir lista',
+        repeatOne: 'Repetir canción',
+        searchPlaceholder: 'Buscar canciones, artistas o dictar...',
+        searchPrompt: 'Escribe o toca el micrófono para buscar en tu biblioteca y YouTube Music.',
         searching: 'Buscando...',
         noResults: 'Sin resultados.',
+        searchNoMatch: (q) => 'Sin resultados para "' + q + '"',
+        searchClear: 'Limpiar búsqueda',
+        onlineSearchErr: 'No se pudo consultar el catálogo online. Tus resultados locales siguen disponibles.',
+        retry: 'Reintentar',
+        searchAll: 'Todo',
+        searchArtists: (n) => 'Artistas (' + n + ')',
+        searchSongs: (n) => 'Canciones (' + n + ')',
+        searchAlbums: (n) => 'Álbumes (' + n + ')',
+        secArtists: 'Artistas',
+        secAlbums: 'Álbumes',
+        secLocalSongs: (n) => 'En tu biblioteca (' + n + ')',
+        secOnlineSongs: (n) => 'Canciones online (' + n + ')',
+        artistBadge: 'Artista',
+        artistLocalLabel: 'En tu biblioteca',
+        voiceListeningEn: 'Escuchando en Inglés (EN)...',
+        voiceListeningEs: 'Escuchando en Español (ES)...',
+        voiceSpeakPrompt: 'Di el nombre de la canción o artista ahora...',
+        voiceStop: 'Detener',
+        voiceClose: 'Cerrar',
+        voiceNeedHttps: 'El navegador bloquea el micrófono en HTTP. Abre el enlace HTTPS seguro (:5281) para dictar por voz.',
+        voiceOpenHttps: 'Abrir HTTPS (:5281)',
+        voiceUnsupported: 'Tu navegador móvil no soporta dictado de voz (prueba en Chrome o Safari actualizado).',
+        voicePermDenied: 'Permiso de micrófono denegado. Actívalo en el candado del navegador.',
+        voiceNoSpeech: 'No se detectó voz. Toca el micrófono e inténtalo de nuevo.',
+        voiceErrGeneric: 'Error de reconocimiento de voz. Inténtalo nuevamente.',
+        voiceRecognized: (q) => 'Buscando: "' + q + '"',
+        voiceTipEn: 'Modo EN (música en inglés)',
+        voiceTipEs: 'Modo ES (música en español)',
+        artistBack: 'Volver',
+        artistProfileLabel: 'Perfil de Artista',
+        artistLoading: (name) => 'Cargando perfil de ' + name + '...',
+        artistPlayTop: 'Reproducir Top',
+        artistShuffle: 'Aleatorio',
+        artistPopularSongs: (n) => 'Canciones populares (' + n + ')',
+        artistBioHeading: 'Sobre el artista',
+        artistBioSource: (src) => 'Fuente: ' + src,
+        artistBioOpenSource: 'Ver fuente',
+        artistBioMissing: 'No encontramos una biografía verificada para este artista.',
+        artistNotFoundTitle: 'Perfil no encontrado',
+        artistNotFoundSub: (name) => 'No pudimos verificar un perfil oficial para "' + name + '".',
+        artistErrorSub: 'No se pudo cargar el perfil del artista.',
+        pageOf: (cur, tot) => 'Página ' + cur + ' de ' + tot,
+        prevPage: 'Anterior',
+        nextPage: 'Siguiente',
         connError: 'Error de conexión.',
         lyrOrig: 'Original',
         lyrBoth: 'Traducido',
@@ -740,13 +1200,62 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
         modePc: 'Control PC',
         noTrack: 'Nothing playing',
         pickTrack: 'Pick a song from Search or Library',
-        reconnecting: 'Reconnecting to SolarHaze on PC...',
-        statusPhone: 'Audio on your phone · LAN 0 ms',
-        statusPc: 'Controlling SolarHaze on PC',
-        searchPlaceholder: 'Search songs or artists...',
-        searchPrompt: 'Type to search your library and YouTube Music.',
+        statusOnline: 'SolarHaze · HD Audio',
+        reconnecting: 'Reconnecting to server...',
+        voiceListening: 'Listening...',
+        shuffleOn: 'Shuffle enabled',
+        shuffleOff: 'Shuffle disabled',
+        repeatOff: 'Repeat off',
+        repeatAll: 'Repeat queue',
+        repeatOne: 'Repeat track',
+        searchPlaceholder: 'Search songs, artists, or dictate...',
+        searchPrompt: 'Type or tap the microphone to search your library and YouTube Music.',
         searching: 'Searching...',
         noResults: 'No results.',
+        searchNoMatch: (q) => 'No results for "' + q + '"',
+        searchClear: 'Clear search',
+        onlineSearchErr: 'Online catalog unreachable. Your local library results remain available.',
+        retry: 'Retry',
+        searchAll: 'All',
+        searchArtists: (n) => 'Artists (' + n + ')',
+        searchSongs: (n) => 'Songs (' + n + ')',
+        searchAlbums: (n) => 'Albums (' + n + ')',
+        secArtists: 'Artists',
+        secAlbums: 'Albums',
+        secLocalSongs: (n) => 'In Your Library (' + n + ')',
+        secOnlineSongs: (n) => 'Online Songs (' + n + ')',
+        artistBadge: 'Artist',
+        artistLocalLabel: 'In your library',
+        voiceListeningEn: 'Listening in English (EN)...',
+        voiceListeningEs: 'Listening in Spanish (ES)...',
+        voiceSpeakPrompt: 'Say the song or artist name now...',
+        voiceStop: 'Stop',
+        voiceClose: 'Close',
+        voiceNeedHttps: 'Browsers block microphone access over plain HTTP. Open the secure HTTPS (:5281) link for voice search.',
+        voiceOpenHttps: 'Open HTTPS (:5281)',
+        voiceUnsupported: 'Your mobile browser does not support Web Speech dictation (try Chrome or Safari).',
+        voicePermDenied: 'Microphone permission denied. Allow microphone access in browser site settings.',
+        voiceNoSpeech: 'No speech detected. Tap the microphone and try again.',
+        voiceErrGeneric: 'Voice recognition error. Please try again.',
+        voiceRecognized: (q) => 'Searching: "' + q + '"',
+        voiceTipEn: 'EN mode (English music)',
+        voiceTipEs: 'ES mode (Spanish music)',
+        artistBack: 'Back',
+        artistProfileLabel: 'Artist Profile',
+        artistLoading: (name) => 'Loading ' + name + ' profile...',
+        artistPlayTop: 'Play Top',
+        artistShuffle: 'Shuffle',
+        artistPopularSongs: (n) => 'Popular Tracks (' + n + ')',
+        artistBioHeading: 'About the Artist',
+        artistBioSource: (src) => 'Source: ' + src,
+        artistBioOpenSource: 'View source',
+        artistBioMissing: 'We could not find a verified biography for this artist.',
+        artistNotFoundTitle: 'Profile not found',
+        artistNotFoundSub: (name) => 'We could not verify an official profile for "' + name + '".',
+        artistErrorSub: 'Could not load the artist profile.',
+        pageOf: (cur, tot) => 'Page ' + cur + ' of ' + tot,
+        prevPage: 'Previous',
+        nextPage: 'Next',
         connError: 'Connection error.',
         lyrOrig: 'Original',
         lyrBoth: 'Translated',
@@ -794,8 +1303,6 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       document.documentElement.lang = activeLang;
       document.title = d.pageTitle;
       const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-      setTxt('lblModePhone', d.modePhone);
-      setTxt('lblModePc', d.modePc);
       setTxt('chipLyrOrig', d.lyrOrig);
       setTxt('chipLyrBoth', d.lyrBoth);
       const langLabel = (d.langNames && d.langNames[activeLyricsLang]) || activeLyricsLang.toUpperCase();
@@ -810,14 +1317,19 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       setTxt('navSearch', d.navSearch);
       setTxt('navLyrics', d.navLyrics);
       setTxt('navLib', d.navLib);
+      setTxt('lblArtistBack', d.artistBack);
+      setTxt('lblArtistProfileTop', d.artistProfileLabel);
+      setTxt('btnVoiceStop', isListeningVoice ? d.voiceStop : d.voiceClose);
       const si = document.getElementById('searchInput');
       if (si) si.placeholder = d.searchPlaceholder;
       if (!document.getElementById('searchInput')?.value?.trim()) {
         const sr = document.getElementById('searchResults');
-        if (sr && !sr.querySelector('.track-item')) {
+        if (sr && !sr.querySelector('.track-item') && !sr.querySelector('.artist-row')) {
           sr.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.62);font-size:13px;margin-top:28px;">' + d.searchPrompt + '</p>';
         }
       }
+      if (searchBundle) renderSearchResults();
+      if (artistViewState.name) renderArtistProfile();
       if (!lyricData) {
         const hint = document.getElementById('lyricsEmptyHint');
         if (hint) hint.textContent = d.lyrEmpty;
@@ -958,8 +1470,6 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       const s = document.getElementById('scrubber');
       const sMax = parseFloat(s.max) || 1;
       updateRangeFill(s, (parseFloat(s.value) / sMax) * 100);
-      const v = document.getElementById('pcVolRange');
-      updateRangeFill(v, parseFloat(v.value) || 0);
     }
 
     function fmt(s) {
@@ -977,11 +1487,15 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       el._t = setTimeout(() => el.classList.remove('show'), 2400);
     }
 
+    function imgSrc(raw) {
+      if (!raw) return '';
+      if (raw.startsWith('/api/')) return raw + (TOKEN ? (raw.includes('?') ? '&t=' : '?t=') + encodeURIComponent(TOKEN) : '');
+      if (/^https?:\/\//i.test(raw)) return '/api/cover?url=' + encodeURIComponent(raw) + (TOKEN ? '&t=' + encodeURIComponent(TOKEN) : '');
+      return raw;
+    }
+
     function coverSrc(t) {
-      if (!t || !t.cover) return '';
-      if (t.cover.startsWith('/api/')) return t.cover + (TOKEN ? (t.cover.includes('?') ? '&t=' : '?t=') + encodeURIComponent(TOKEN) : '');
-      if (/^https?:\/\//i.test(t.cover)) return '/api/cover?url=' + encodeURIComponent(t.cover) + (TOKEN ? '&t=' + encodeURIComponent(TOKEN) : '');
-      return t.cover;
+      return imgSrc(t && t.cover);
     }
 
     function trackQueryParams(t) {
@@ -1003,26 +1517,49 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     function downloadSrcFor(t) { return '/api/download?' + trackQueryParams(t); }
 
     function activeTrack() {
-      return mode === 'phone' ? (phoneTrack || pcState.current_track) : pcState.current_track;
+      return phoneTrack;
     }
 
     function renderPlayer() {
       const t = activeTrack();
-      const isPlaying = mode === 'phone' ? (!audio.paused && !audio.ended) : Boolean(pcState.is_playing);
-      const isLoading = mode === 'phone' ? phoneLoading : Boolean(pcState.is_loading);
-      const curTime = mode === 'phone' ? (audio.currentTime || 0) : (pcState.current_time || 0);
-      const dur = mode === 'phone' ? (audio.duration || t?.duration_seconds || 0) : (pcState.duration || t?.duration_seconds || 0);
+      const isPlaying = !audio.paused && !audio.ended;
+      const isLoading = phoneLoading;
+      const curTime = audio.currentTime || 0;
+      const dur = audio.duration || t?.duration_seconds || 0;
 
       const d = L();
       document.getElementById('trackTitle').textContent = t ? t.title : d.noTrack;
-      document.getElementById('trackArtist').textContent = t ? t.artist : d.pickTrack;
+      const artistBtn = document.getElementById('trackArtist');
+      const artistTxt = document.getElementById('trackArtistText');
+      if (t && t.artist) {
+        artistTxt.textContent = t.artist;
+        artistBtn.classList.add('clickable');
+        artistBtn.dataset.artist = t.artist;
+        if (!artistBtn.querySelector('.artist-chev')) {
+          const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          chev.setAttribute('class', 'artist-chev');
+          chev.setAttribute('width', '13');
+          chev.setAttribute('height', '13');
+          chev.setAttribute('viewBox', '0 0 24 24');
+          chev.setAttribute('fill', 'none');
+          chev.setAttribute('stroke', 'currentColor');
+          chev.setAttribute('stroke-width', '2.4');
+          chev.setAttribute('stroke-linecap', 'round');
+          chev.setAttribute('stroke-linejoin', 'round');
+          chev.style.flexShrink = '0';
+          chev.innerHTML = '<path d="M9 6l6 6-6 6"/>';
+          artistBtn.appendChild(chev);
+        }
+      } else {
+        artistTxt.textContent = d.pickTrack;
+        artistBtn.classList.remove('clickable');
+        artistBtn.dataset.artist = '';
+        const chev = artistBtn.querySelector('.artist-chev');
+        if (chev) chev.remove();
+      }
       const dot = document.getElementById('statusDot');
       dot.classList.toggle('reconnecting', !isConnected);
-      document.getElementById('statusLabel').textContent = !isConnected
-        ? d.reconnecting
-        : mode === 'phone'
-        ? d.statusPhone
-        : d.statusPc;
+      document.getElementById('statusLabel').textContent = isConnected ? d.statusOnline : d.reconnecting;
 
       const stage = document.getElementById('coverStage');
       const cov = coverSrc(t);
@@ -1058,16 +1595,10 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
         document.getElementById('timeDur').textContent = fmt(dur);
       }
 
-      document.getElementById('btnShuffle').classList.toggle('active', Boolean(pcState.shuffle));
-      document.getElementById('btnRepeat').classList.toggle('active', pcState.repeat_mode && pcState.repeat_mode !== 'off');
-
-      const volRow = document.getElementById('pcVolRow');
-      volRow.classList.toggle('hidden', mode !== 'pc');
-      const vPct = Math.round((pcState.volume ?? 0.5) * 100);
-      const vEl = document.getElementById('pcVolRange');
-      vEl.value = vPct;
-      updateRangeFill(vEl, vPct);
-      document.getElementById('pcVolPct').textContent = vPct + '%';
+      document.getElementById('btnShuffle').classList.toggle('active', phoneShuffle);
+      document.getElementById('btnRepeat').classList.toggle('active', phoneRepeat !== 'off');
+      const repDot = document.getElementById('repeatOneDot');
+      if (repDot) repDot.style.display = phoneRepeat === 'one' ? 'block' : 'none';
 
       if (t) {
         ensureLyricsLoaded(t);
@@ -1087,14 +1618,6 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
         });
         navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
       } catch {}
-    }
-
-    async function sendCommand(payload) {
-      await fetch('/api/command' + (TOKEN ? '?t=' + encodeURIComponent(TOKEN) : ''), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify(payload)
-      }).catch(() => {});
     }
 
     async function playOnPhone(track, list = null, idx = 0, startTime = 0) {
@@ -1124,41 +1647,9 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       }
     }
 
-    async function switchMode(nextMode) {
-      if (mode === nextMode) return;
-      mode = nextMode;
-      document.getElementById('btnModePhone').classList.toggle('active', mode === 'phone');
-      document.getElementById('btnModePc').classList.toggle('active', mode === 'pc');
-
-      if (mode === 'phone') {
-        await sendCommand({ action: 'pause_pc' });
-        const target = pcState.current_track || phoneTrack;
-        if (target) {
-          const tSec = pcState.current_track ? (pcState.current_time || 0) : (audio.currentTime || 0);
-          phoneQueue = pcState.queue && pcState.queue.length ? pcState.queue : phoneQueue;
-          phoneIdx = pcState.queue_index >= 0 ? pcState.queue_index : phoneIdx;
-          await playOnPhone(target, phoneQueue, phoneIdx, tSec);
-        }
-        showToast(L().toastPhone);
-      } else {
-        const wasPlaying = !audio.paused && !audio.ended;
-        const curSec = audio.currentTime || 0;
-        const hadPhoneAudio = Boolean(phoneTrack && audio.src);
-        audio.pause();
-        if (hadPhoneAudio) {
-          await sendCommand({ action: 'transfer_to_pc', track: phoneTrack, time: curSec, play: wasPlaying });
-        }
-        showToast(L().toastPc);
-      }
-      renderPlayer();
-    }
-
-    document.getElementById('btnModePhone').onclick = () => switchMode('phone');
-    document.getElementById('btnModePc').onclick = () => switchMode('pc');
-
     // Botón rápido de Letras en el reproductor
     document.getElementById('btnQuickLyrics').onclick = () => {
-      document.querySelector('.nav-tab[data-tab="lyrics"]').click();
+      activateTab('lyrics');
     };
 
     // Botón de Descargar canción directamente al teléfono
@@ -1184,13 +1675,40 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       }, 900);
     };
 
-    document.getElementById('btnPlay').onclick = async () => {
-      if (mode === 'pc') {
-        await sendCommand({ action: 'toggle' });
+    function playNextPhoneTrack(fromEnded = false) {
+      if (fromEnded && phoneRepeat === 'one' && phoneTrack) {
+        audio.currentTime = 0;
+        audio.play().catch(() => {});
         return;
       }
-      if (!audio.src && activeTrack()) {
-        await playOnPhone(activeTrack(), pcState.queue, pcState.queue_index, pcState.current_time || 0);
+      const q = phoneQueue;
+      if (!q.length) return;
+      if (phoneShuffle && q.length > 1) {
+        let nextIdx = phoneIdx;
+        for (let tries = 0; tries < 6 && nextIdx === phoneIdx; tries++) {
+          nextIdx = Math.floor(Math.random() * q.length);
+        }
+        playOnPhone(q[nextIdx], q, nextIdx, 0);
+        return;
+      }
+      if (phoneIdx + 1 < q.length) {
+        playOnPhone(q[phoneIdx + 1], q, phoneIdx + 1, 0);
+      } else if (phoneRepeat === 'all') {
+        playOnPhone(q[0], q, 0, 0);
+      }
+    }
+
+    document.getElementById('btnPlay').onclick = async () => {
+      if (!phoneTrack) {
+        if (libCache && libCache.favorites && libCache.favorites.length) {
+          await playOnPhone(libCache.favorites[0], libCache.favorites, 0, 0);
+        } else {
+          activateTab('library');
+        }
+        return;
+      }
+      if (!audio.src) {
+        await playOnPhone(phoneTrack, phoneQueue, phoneIdx, 0);
         return;
       }
       if (audio.paused) audio.play().catch(() => {});
@@ -1198,51 +1716,33 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       renderPlayer();
     };
 
-    document.getElementById('btnNext').onclick = async () => {
-      if (mode === 'pc') return sendCommand({ action: 'next' });
-      const q = phoneQueue.length ? phoneQueue : pcState.queue;
-      if (q.length && phoneIdx + 1 < q.length) {
-        await playOnPhone(q[phoneIdx + 1], q, phoneIdx + 1, 0);
-      }
-    };
+    document.getElementById('btnNext').onclick = () => playNextPhoneTrack(false);
 
-    document.getElementById('btnPrev').onclick = async () => {
-      if (mode === 'pc') return sendCommand({ action: 'prev' });
+    document.getElementById('btnPrev').onclick = () => {
       if (audio.currentTime > 3) { audio.currentTime = 0; return; }
-      const q = phoneQueue.length ? phoneQueue : pcState.queue;
-      if (q.length && phoneIdx > 0) {
-        await playOnPhone(q[phoneIdx - 1], q, phoneIdx - 1, 0);
+      const q = phoneQueue;
+      if (!q.length) return;
+      if (phoneIdx > 0) {
+        playOnPhone(q[phoneIdx - 1], q, phoneIdx - 1, 0);
+      } else if (phoneRepeat === 'all') {
+        playOnPhone(q[q.length - 1], q, q.length - 1, 0);
       }
     };
 
-    document.getElementById('btnShuffle').onclick = () => sendCommand({ action: 'shuffle' });
-    document.getElementById('btnRepeat').onclick = () => sendCommand({ action: 'repeat' });
-
-    // Corazón con sincronización instantánea PC <-> Teléfono
-    document.getElementById('btnHeart').onclick = async () => {
-      const t = activeTrack();
-      if (!t) return;
-      const had = favSet.has(t.id);
-      if (had) favSet.delete(t.id); else favSet.add(t.id);
+    document.getElementById('btnShuffle').onclick = () => {
+      phoneShuffle = !phoneShuffle;
       renderPlayer();
-      try {
-        const res = await fetch('/api/favorites/toggle' + (TOKEN ? '?t=' + encodeURIComponent(TOKEN) : ''), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...authHeaders },
-          body: JSON.stringify(t)
-        });
-        const data = await res.json();
-        if (Array.isArray(data.favorite_ids)) {
-          favSet = new Set(data.favorite_ids);
-        }
-        libCache = null;
-        renderPlayer();
-        showToast(data.added ? L().favAdded : L().favRemoved);
-      } catch {
-        if (had) favSet.add(t.id); else favSet.delete(t.id);
-        renderPlayer();
-      }
+      showToast(phoneShuffle ? L().shuffleOn : L().shuffleOff);
     };
+
+    document.getElementById('btnRepeat').onclick = () => {
+      phoneRepeat = phoneRepeat === 'off' ? 'all' : phoneRepeat === 'all' ? 'one' : 'off';
+      renderPlayer();
+      showToast(phoneRepeat === 'one' ? L().repeatOne : phoneRepeat === 'all' ? L().repeatAll : L().repeatOff);
+    };
+
+    // Corazón con sincronización con Favoritos
+    document.getElementById('btnHeart').onclick = () => toggleFavoriteTrack(activeTrack());
 
     const scrubEl = document.getElementById('scrubber');
     scrubEl.addEventListener('input', () => {
@@ -1255,34 +1755,16 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     scrubEl.addEventListener('change', () => {
       const sec = parseFloat(scrubEl.value);
       isScrubbing = false;
-      if (mode === 'phone') {
-        audio.currentTime = sec;
-      } else {
-        sendCommand({ action: 'seek', time: sec });
-      }
-    });
-
-    const volEl = document.getElementById('pcVolRange');
-    volEl.addEventListener('input', () => {
-      const v = parseFloat(volEl.value) || 0;
-      updateRangeFill(volEl, v);
-      document.getElementById('pcVolPct').textContent = v + '%';
-    });
-    volEl.addEventListener('change', () => {
-      sendCommand({ action: 'volume', volume: parseFloat(volEl.value) / 100 });
+      audio.currentTime = sec;
     });
 
     audio.addEventListener('timeupdate', () => {
-      if (mode === 'phone') { renderPlayer(); highlightLyric(); }
+      renderPlayer();
+      highlightLyric();
     });
     audio.addEventListener('play', renderPlayer);
     audio.addEventListener('pause', renderPlayer);
-    audio.addEventListener('ended', () => {
-      const q = phoneQueue.length ? phoneQueue : pcState.queue;
-      if (q.length && phoneIdx + 1 < q.length) {
-        playOnPhone(q[phoneIdx + 1], q, phoneIdx + 1, 0);
-      }
-    });
+    audio.addEventListener('ended', () => playNextPhoneTrack(true));
 
     if ('mediaSession' in navigator) {
       try {
@@ -1300,18 +1782,30 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     lyricsWrapEl.addEventListener('wheel', pauseAutoScroll, { passive: true });
 
     // Pestañas inferiores
+    function activateTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+      document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + tab));
+      if (tab === 'library') loadLibrary();
+      if (tab === 'lyrics') {
+        if (activeTrack()) ensureLyricsLoaded(activeTrack());
+        setTimeout(() => highlightLyric(true), 60);
+      }
+    }
+
     document.querySelectorAll('.nav-tab').forEach((btn) => {
-      btn.onclick = () => {
-        const tab = btn.dataset.tab;
-        document.querySelectorAll('.nav-tab').forEach((b) => b.classList.toggle('active', b === btn));
-        document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + tab));
-        if (tab === 'library') loadLibrary();
-        if (tab === 'lyrics') {
-          if (activeTrack()) ensureLyricsLoaded(activeTrack());
-          setTimeout(() => highlightLyric(true), 60);
-        }
-      };
+      btn.onclick = () => activateTab(btn.dataset.tab);
     });
+
+    // Tocar el nombre del artista en el Reproductor abre su Perfil de Artista
+    document.getElementById('trackArtist').onclick = () => {
+      const name = document.getElementById('trackArtist').dataset.artist;
+      if (name) openArtistProfile(name, null);
+    };
+
+    document.getElementById('btnArtistBack').onclick = () => {
+      activateTab(prevTabBeforeArtist || 'search');
+    };
 
     // Letras traducidas
     document.querySelectorAll('[data-lmode]').forEach((b) => {
@@ -1359,8 +1853,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
         div.dataset.idx = idx;
         div.onclick = () => {
           if (lyricData.synced) {
-            if (mode === 'phone') audio.currentTime = ln.time;
-            else sendCommand({ action: 'seek', time: ln.time });
+            audio.currentTime = ln.time;
           }
         };
         if (lyricMode === 'orig') {
@@ -1393,11 +1886,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
     }
 
     function currentEstimatedTime() {
-      if (mode === 'phone') return audio.currentTime || 0;
-      if (!pcState.is_playing) return pcBaseTime;
-      const elapsed = (Date.now() - pcBaseAt) / 1000;
-      const est = pcBaseTime + elapsed;
-      return pcState.duration > 0 ? Math.min(est, pcState.duration) : est;
+      return audio.currentTime || 0;
     }
 
     function highlightLyric(forceCenter = false) {
@@ -1426,15 +1915,8 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       }
     }
 
-    // Seguimiento fluido de letras cada 250 ms incluso entre eventos SSE en modo Controlar PC
-    setInterval(() => {
-      if (mode === 'pc' && pcState.is_playing) {
-        highlightLyric(false);
-      }
-    }, 250);
-
     function renderQueue() {
-      const q = mode === 'phone' ? (phoneQueue.length ? phoneQueue : pcState.queue) : pcState.queue;
+      const q = phoneQueue;
       const wrap = document.getElementById('queueList');
       const cur = activeTrack();
       wrap.innerHTML = '';
@@ -1443,9 +1925,51 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       });
     }
 
-    function makeTrackRow(tr, list, idx, isCur) {
+    function primaryArtistName(raw) {
+      return String(raw || '').trim();
+    }
+
+    function playTrackAndSwitch(tr, list, idx) {
+      playOnPhone(tr, list, idx, 0);
+      activateTab('player');
+    }
+
+    async function toggleFavoriteTrack(tr) {
+      if (!tr || !tr.id) return;
+      const had = favSet.has(tr.id);
+      if (had) favSet.delete(tr.id); else favSet.add(tr.id);
+      renderPlayer();
+      if (artistViewState.profile) renderArtistProfile();
+      try {
+        const res = await fetch('/api/favorites/toggle' + (TOKEN ? '?t=' + encodeURIComponent(TOKEN) : ''), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify(tr)
+        });
+        const data = await res.json();
+        if (Array.isArray(data.favorite_ids)) {
+          favSet = new Set(data.favorite_ids);
+        }
+        libCache = null;
+        renderPlayer();
+        if (artistViewState.profile) renderArtistProfile();
+        showToast(data.added ? L().favAdded : L().favRemoved);
+      } catch {
+        if (had) favSet.add(tr.id); else favSet.delete(tr.id);
+        renderPlayer();
+        if (artistViewState.profile) renderArtistProfile();
+      }
+    }
+
+    function makeTrackRow(tr, list, idx, isCur, opts = {}) {
       const row = document.createElement('div');
       row.className = 'track-item' + (isCur ? ' current' : '');
+      if (typeof opts.number === 'number') {
+        const num = document.createElement('span');
+        num.className = 'ti-idx';
+        num.textContent = (opts.number < 10 ? '0' : '') + opts.number;
+        row.appendChild(num);
+      }
       const cov = coverSrc(tr);
       const th = document.createElement('div');
       th.className = 'track-thumb';
@@ -1457,48 +1981,750 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       const tt = document.createElement('div');
       tt.className = 'ti-title';
       tt.textContent = tr.title || L().untitled;
+      meta.appendChild(tt);
+
+      if (opts.showAlbumInstead) {
+        const ts = document.createElement('div');
+        ts.className = 'ti-sub';
+        ts.textContent = tr.album || tr.artist || '';
+        meta.appendChild(ts);
+      } else if (tr.artist) {
+        const artLink = document.createElement('span');
+        artLink.className = 'ti-artist-link';
+        artLink.textContent = tr.artist;
+        artLink.onclick = (ev) => {
+          ev.stopPropagation();
+          openArtistProfile(primaryArtistName(tr.artist), null);
+        };
+        meta.appendChild(artLink);
+      }
+      row.appendChild(th);
+      row.appendChild(meta);
+
+      if (opts.showHeart) {
+        const liked = Boolean(tr && favSet.has(tr.id));
+        const hBtn = document.createElement('button');
+        hBtn.type = 'button';
+        hBtn.className = 'row-heart-btn' + (liked ? ' liked' : '');
+        hBtn.setAttribute('aria-label', 'Favorite');
+        hBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="' + (liked ? '#ff5e7e' : 'none') + '" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 20.4s-7.4-4.7-7.4-10.1a4.2 4.2 0 0 1 7.4-2.6 4.2 4.2 0 0 1 7.4 2.6c0 5.4-7.4 10.1-7.4 10.1z"/></svg>';
+        hBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          toggleFavoriteTrack(tr);
+        };
+        row.appendChild(hBtn);
+      }
+
+      if (opts.showDuration && tr.duration_seconds > 0) {
+        const dur = document.createElement('span');
+        dur.className = 'ti-dur';
+        dur.textContent = fmt(tr.duration_seconds);
+        row.appendChild(dur);
+      }
+
+      row.onclick = () => playTrackAndSwitch(tr, list, idx);
+      return row;
+    }
+
+    function makeArtistRow(artist) {
+      const row = document.createElement('div');
+      row.className = 'artist-row';
+      row.setAttribute('role', 'button');
+      row.setAttribute('tabindex', '0');
+
+      const av = document.createElement('div');
+      av.className = 'artist-avatar-sm';
+      const thumb = imgSrc(artist.thumbnail);
+      if (thumb) {
+        const img = document.createElement('img');
+        img.src = thumb;
+        img.loading = 'lazy';
+        img.alt = '';
+        img.onerror = () => { av.textContent = (artist.name || '?').slice(0, 1).toUpperCase(); };
+        av.appendChild(img);
+      } else {
+        av.textContent = (artist.name || '?').slice(0, 1).toUpperCase();
+      }
+
+      const meta = document.createElement('div');
+      meta.className = 'ti-meta';
+      const nm = document.createElement('div');
+      nm.className = 'ti-title';
+      nm.textContent = artist.name || '';
+      const sub = document.createElement('div');
+      sub.className = 'ti-sub';
+      const badge = document.createElement('span');
+      badge.className = 'artist-tag';
+      badge.textContent = L().artistBadge;
+      sub.appendChild(badge);
+      const extraText = artist.subscribers || (!artist.is_online ? L().artistLocalLabel : '');
+      if (extraText) sub.appendChild(document.createTextNode(extraText));
+      meta.appendChild(nm);
+      meta.appendChild(sub);
+
+      const chev = document.createElement('div');
+      chev.style.color = 'rgba(255,255,255,0.62)';
+      chev.style.flexShrink = '0';
+      chev.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
+
+      row.appendChild(av);
+      row.appendChild(meta);
+      row.appendChild(chev);
+      row.onclick = () => openArtistProfile(artist.name, artist.browse_id || null);
+      return row;
+    }
+
+    function makeAlbumRow(alb) {
+      const row = document.createElement('div');
+      row.className = 'track-item';
+      const th = document.createElement('div');
+      th.className = 'track-thumb';
+      const cov = imgSrc(alb.cover);
+      th.innerHTML = cov
+        ? '<img src="' + cov + '" loading="lazy" alt="" />'
+        : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.2"/></svg>';
+      const meta = document.createElement('div');
+      meta.className = 'ti-meta';
+      const tt = document.createElement('div');
+      tt.className = 'ti-title';
+      tt.textContent = alb.title || '';
       const ts = document.createElement('div');
       ts.className = 'ti-sub';
-      ts.textContent = tr.artist || '';
+      ts.textContent = [alb.artist, alb.year].filter(Boolean).join(' · ');
       meta.appendChild(tt);
       meta.appendChild(ts);
       row.appendChild(th);
       row.appendChild(meta);
       row.onclick = () => {
-        if (mode === 'phone') {
-          playOnPhone(tr, list, idx, 0);
-        } else {
-          sendCommand({ action: 'play_track', track: tr, queue: list.slice(0, 40), index: idx });
-        }
-        document.querySelector('.nav-tab[data-tab="player"]').click();
+        const q = [alb.title, alb.artist].filter(Boolean).join(' ').trim();
+        if (!q) return;
+        const input = document.getElementById('searchInput');
+        input.value = q;
+        updateSearchClearBtn();
+        searchFilterTab = 'songs';
+        runMobileSearch(q);
       };
       return row;
     }
 
-    // Buscar
-    let searchTimer = null;
-    document.getElementById('searchInput').addEventListener('input', (e) => {
-      const q = e.target.value.trim();
-      clearTimeout(searchTimer);
-      if (!q) return;
-      searchTimer = setTimeout(async () => {
-        const box = document.getElementById('searchResults');
-        box.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.68);font-size:13px;">' + L().searching + '</p>';
-        try {
-          const r = await fetch('/api/search?q=' + encodeURIComponent(q) + (TOKEN ? '&t=' + encodeURIComponent(TOKEN) : ''), { headers: authHeaders });
-          const data = await r.json();
-          const all = [...(data.local_tracks || []), ...(data.online_tracks || [])];
-          box.innerHTML = '';
-          if (!all.length) {
-            box.innerHTML = '<p style="text-align:center;color:rgba(255,255,255,0.6);font-size:13px;">' + L().noResults + '</p>';
-            return;
-          }
-          all.forEach((tr, i) => box.appendChild(makeTrackRow(tr, all, i, false)));
-        } catch {
-          box.innerHTML = '<p style="text-align:center;color:#fda4af;font-size:13px;">' + L().connError + '</p>';
+    // ==================== PERFIL DE ARTISTA MÓVIL ====================
+    async function openArtistProfile(artistName, browseId = null) {
+      const cleanName = String(artistName || '').trim();
+      if (!cleanName && !browseId) return;
+      if (currentTab !== 'artist') {
+        prevTabBeforeArtist = currentTab || 'search';
+      }
+      currentTab = 'artist';
+      document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-artist'));
+
+      const token = ++artistReqToken;
+      artistViewState = { name: cleanName, browseId, loading: true, profile: null, error: null, page: 0 };
+      renderArtistProfile();
+
+      try {
+        const p = new URLSearchParams();
+        if (cleanName) p.set('name', cleanName);
+        if (browseId) p.set('browseId', browseId);
+        if (TOKEN) p.set('t', TOKEN);
+        const r = await fetch('/api/artist?' + p.toString(), { headers: authHeaders });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const prof = await r.json();
+        if (token !== artistReqToken) return;
+        artistViewState = {
+          name: prof.name || cleanName,
+          browseId: prof.browse_id || browseId,
+          loading: false,
+          profile: prof,
+          error: null,
+          page: 0
+        };
+        renderArtistProfile();
+      } catch (err) {
+        if (token !== artistReqToken) return;
+        artistViewState = { name: cleanName, browseId, loading: false, profile: null, error: String(err), page: 0 };
+        renderArtistProfile();
+      }
+    }
+
+    function renderArtistProfile() {
+      const wrap = document.getElementById('artistScroll');
+      if (!wrap) return;
+      const d = L();
+      const st = artistViewState;
+      wrap.innerHTML = '';
+
+      if (st.loading) {
+        wrap.innerHTML = '<div style="padding:54px 16px;display:flex;flex-direction:column;align-items:center;gap:12px;color:rgba(255,255,255,0.82);"><span class="spinner"></span><span style="font-size:13px;font-weight:700;text-align:center;"></span></div>';
+        wrap.querySelector('span:last-child').textContent = d.artistLoading(st.name || '');
+        return;
+      }
+
+      if (st.error) {
+        const box = document.createElement('div');
+        box.className = 'glass-card';
+        box.style.textAlign = 'center';
+        box.style.padding = '28px 16px';
+        const p = document.createElement('p');
+        p.style.margin = '0 0 12px';
+        p.style.fontSize = '13px';
+        p.style.color = '#fda4af';
+        p.textContent = d.artistErrorSub;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mini-pill active';
+        btn.textContent = d.retry;
+        btn.onclick = () => openArtistProfile(st.name, st.browseId);
+        box.appendChild(p);
+        box.appendChild(btn);
+        wrap.appendChild(box);
+        return;
+      }
+
+      const prof = st.profile;
+      if (!prof || prof.not_found) {
+        const box = document.createElement('div');
+        box.className = 'glass-card';
+        box.style.textAlign = 'center';
+        box.style.padding = '30px 16px';
+        const h = document.createElement('p');
+        h.style.margin = '0 0 6px';
+        h.style.fontSize = '16px';
+        h.style.fontWeight = '900';
+        h.textContent = d.artistNotFoundTitle;
+        const p = document.createElement('p');
+        p.style.margin = '0';
+        p.style.fontSize = '12.5px';
+        p.style.color = 'rgba(255,255,255,0.72)';
+        p.textContent = d.artistNotFoundSub(st.name || '');
+        box.appendChild(h);
+        box.appendChild(p);
+        wrap.appendChild(box);
+        return;
+      }
+
+      const displayName = prof.name || st.name || '';
+      const songs = (prof.songs || []).slice(0, 30);
+
+      // 1. Hero Banner + Circular Avatar
+      const hero = document.createElement('div');
+      hero.className = 'artist-hero';
+      const bannerUrl = imgSrc(prof.banner || prof.avatar);
+      if (bannerUrl) {
+        const bImg = document.createElement('img');
+        bImg.className = 'artist-banner-img';
+        bImg.src = bannerUrl;
+        bImg.alt = '';
+        bImg.onerror = () => bImg.remove();
+        hero.appendChild(bImg);
+      }
+      const scrim = document.createElement('div');
+      scrim.className = 'artist-hero-scrim';
+      hero.appendChild(scrim);
+
+      const inner = document.createElement('div');
+      inner.className = 'artist-hero-inner';
+      const avLg = document.createElement('div');
+      avLg.className = 'artist-avatar-lg';
+      const avUrl = imgSrc(prof.avatar);
+      if (avUrl) {
+        const aImg = document.createElement('img');
+        aImg.src = avUrl;
+        aImg.alt = '';
+        aImg.onerror = () => { avLg.textContent = displayName.slice(0, 1).toUpperCase(); };
+        avLg.appendChild(aImg);
+      } else {
+        avLg.textContent = displayName.slice(0, 1).toUpperCase();
+      }
+
+      const hMeta = document.createElement('div');
+      hMeta.className = 'artist-hero-meta';
+      const stamp = document.createElement('span');
+      stamp.className = 'artist-tag';
+      stamp.textContent = d.artistBadge;
+      const h2 = document.createElement('h2');
+      h2.className = 'artist-name-h';
+      h2.textContent = displayName;
+      hMeta.appendChild(stamp);
+      hMeta.appendChild(h2);
+      const subParts = [];
+      if (prof.listeners) subParts.push(prof.listeners);
+      if (Array.isArray(prof.genres) && prof.genres.length) subParts.push(prof.genres.slice(0, 3).join(' · '));
+      if (subParts.length) {
+        const sm = document.createElement('div');
+        sm.className = 'artist-sub-meta';
+        sm.textContent = subParts.join(' · ');
+        hMeta.appendChild(sm);
+      }
+      inner.appendChild(avLg);
+      inner.appendChild(hMeta);
+      hero.appendChild(inner);
+      wrap.appendChild(hero);
+
+      // 2. Action buttons (Play Top + Shuffle)
+      if (songs.length) {
+        const acts = document.createElement('div');
+        acts.className = 'artist-actions';
+
+        const playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'artist-play-btn';
+        playBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">' + PLAY_SVG + '</svg><span></span>';
+        playBtn.querySelector('span').textContent = d.artistPlayTop;
+        playBtn.onclick = () => playTrackAndSwitch(songs[0], songs, 0);
+
+        const shufBtn = document.createElement('button');
+        shufBtn.type = 'button';
+        shufBtn.className = 'artist-shuf-btn';
+        shufBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5h3.6c1.2 0 2.2.6 2.9 1.6l3.4 5.8c.7 1 1.8 1.6 3 1.6H20m0 0l-2.6-2.6M20 16.5l-2.6 2.6M20 7.5h-3.4c-1.2 0-2.2.6-2.9 1.6l-3.4 5.8c-.7 1-1.8 1.6-3 1.6H3.5M20 7.5l-2.6-2.6M20 7.5l-2.6 2.6"/></svg><span></span>';
+        shufBtn.querySelector('span').textContent = d.artistShuffle;
+        shufBtn.onclick = () => {
+          const shuffled = [...songs].sort(() => Math.random() - 0.5);
+          playTrackAndSwitch(shuffled[0], shuffled, 0);
+        };
+
+        acts.appendChild(playBtn);
+        acts.appendChild(shufBtn);
+        wrap.appendChild(acts);
+
+        // 3. Popular Tracks (up to 30, paginated 10/page)
+        const PAGE_SIZE = 10;
+        const totalPages = Math.max(1, Math.ceil(songs.length / PAGE_SIZE));
+        const safePage = Math.min(st.page || 0, totalPages - 1);
+        const pageSongs = songs.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+
+        const sec = document.createElement('div');
+        sec.className = 'sec-title';
+        sec.textContent = d.artistPopularSongs(songs.length);
+        wrap.appendChild(sec);
+
+        const cur = activeTrack();
+        pageSongs.forEach((tr, i) => {
+          const globalIdx = safePage * PAGE_SIZE + i;
+          wrap.appendChild(makeTrackRow(tr, songs, globalIdx, cur && cur.id === tr.id, {
+            number: globalIdx + 1,
+            showAlbumInstead: true,
+            showHeart: true,
+            showDuration: true
+          }));
+        });
+
+        if (totalPages > 1) {
+          const pBar = document.createElement('div');
+          pBar.className = 'artist-page-bar';
+          const prevB = document.createElement('button');
+          prevB.type = 'button';
+          prevB.className = 'mini-pill';
+          prevB.textContent = d.prevPage;
+          prevB.disabled = safePage === 0;
+          prevB.style.opacity = safePage === 0 ? '0.42' : '1';
+          prevB.onclick = () => {
+            artistViewState.page = Math.max(0, safePage - 1);
+            renderArtistProfile();
+            wrap.scrollTo({ top: 0, behavior: 'smooth' });
+          };
+          const pLbl = document.createElement('span');
+          pLbl.style.fontSize = '11.5px';
+          pLbl.style.fontWeight = '700';
+          pLbl.style.color = 'rgba(255,255,255,0.76)';
+          pLbl.textContent = d.pageOf(safePage + 1, totalPages);
+          const nextB = document.createElement('button');
+          nextB.type = 'button';
+          nextB.className = 'mini-pill';
+          nextB.textContent = d.nextPage;
+          nextB.disabled = safePage >= totalPages - 1;
+          nextB.style.opacity = safePage >= totalPages - 1 ? '0.42' : '1';
+          nextB.onclick = () => {
+            artistViewState.page = Math.min(totalPages - 1, safePage + 1);
+            renderArtistProfile();
+            wrap.scrollTo({ top: 0, behavior: 'smooth' });
+          };
+          pBar.appendChild(prevB);
+          pBar.appendChild(pLbl);
+          pBar.appendChild(nextB);
+          wrap.appendChild(pBar);
         }
-      }, 320);
+      }
+
+      // 4. Verified Bio Card
+      const bioCard = document.createElement('div');
+      bioCard.className = 'artist-bio-card';
+      const bioHead = document.createElement('div');
+      bioHead.style.display = 'flex';
+      bioHead.style.alignItems = 'center';
+      bioHead.style.justifyContent = 'space-between';
+      bioHead.style.gap = '8px';
+      bioHead.style.flexWrap = 'wrap';
+      const bhTitle = document.createElement('span');
+      bhTitle.className = 'sec-title';
+      bhTitle.style.margin = '0';
+      bhTitle.textContent = d.artistBioHeading;
+      bioHead.appendChild(bhTitle);
+      if (prof.bio_source) {
+        const srcSpan = document.createElement('span');
+        srcSpan.style.fontSize = '10.5px';
+        srcSpan.style.color = 'rgba(255,255,255,0.65)';
+        srcSpan.textContent = d.artistBioSource(prof.bio_source);
+        bioHead.appendChild(srcSpan);
+      }
+      bioCard.appendChild(bioHead);
+
+      const bioP = document.createElement('p');
+      bioP.className = 'artist-bio-text';
+      bioP.textContent = prof.bio || d.artistBioMissing;
+      bioCard.appendChild(bioP);
+
+      if (prof.bio_url && /^https?:\/\//i.test(prof.bio_url)) {
+        const link = document.createElement('a');
+        link.href = prof.bio_url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.className = 'mini-pill';
+        link.style.alignSelf = 'flex-start';
+        link.textContent = d.artistBioOpenSource;
+        bioCard.appendChild(link);
+      }
+      wrap.appendChild(bioCard);
+    }
+
+    // ==================== BÚSQUEDA HÍBRIDA + VOZ (EN / ES) ====================
+    let searchTimer = null;
+    const searchInputEl = document.getElementById('searchInput');
+    const searchClearBtn = document.getElementById('btnSearchClear');
+    const searchFilterChips = document.getElementById('searchFilterChips');
+
+    function updateSearchClearBtn() {
+      const hasText = Boolean(searchInputEl.value && searchInputEl.value.trim().length > 0);
+      searchClearBtn.classList.toggle('hidden', !hasText);
+    }
+
+    function clearMobileSearch() {
+      clearTimeout(searchTimer);
+      searchReqToken++;
+      searchInputEl.value = '';
+      searchBundle = null;
+      searchFilterTab = 'all';
+      updateSearchClearBtn();
+      searchFilterChips.style.display = 'none';
+      document.getElementById('searchResults').innerHTML =
+        '<p style="text-align:center;color:rgba(255,255,255,0.62);font-size:13px;margin-top:28px;">' + L().searchPrompt + '</p>';
+    }
+
+    searchClearBtn.onclick = () => {
+      clearMobileSearch();
+      searchInputEl.focus();
+    };
+
+    document.querySelectorAll('#searchFilterChips .chip').forEach((ch) => {
+      ch.onclick = () => {
+        searchFilterTab = ch.dataset.stab;
+        document.querySelectorAll('#searchFilterChips .chip').forEach((x) => x.classList.toggle('active', x === ch));
+        renderSearchResults();
+      };
     });
+
+    async function runMobileSearch(rawQuery) {
+      const q = String(rawQuery || '').trim();
+      updateSearchClearBtn();
+      if (!q) {
+        clearMobileSearch();
+        return;
+      }
+      const token = ++searchReqToken;
+      const box = document.getElementById('searchResults');
+      box.innerHTML = '<div style="padding:28px 0;display:flex;flex-direction:column;align-items:center;gap:10px;color:rgba(255,255,255,0.74);font-size:13px;"><span class="spinner"></span><span>' + L().searching + '</span></div>';
+      try {
+        const r = await fetch('/api/search?q=' + encodeURIComponent(q) + (TOKEN ? '&t=' + encodeURIComponent(TOKEN) : ''), { headers: authHeaders });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const data = await r.json();
+        if (token !== searchReqToken) return;
+        searchBundle = {
+          query: q,
+          local_tracks: Array.isArray(data.local_tracks) ? data.local_tracks : [],
+          online_tracks: Array.isArray(data.online_tracks) ? data.online_tracks : [],
+          online_artists: Array.isArray(data.online_artists) ? data.online_artists : [],
+          online_albums: Array.isArray(data.online_albums) ? data.online_albums : [],
+          online_error: data.online_error || null
+        };
+        renderSearchResults();
+      } catch {
+        if (token !== searchReqToken) return;
+        searchBundle = null;
+        searchFilterChips.style.display = 'none';
+        box.innerHTML = '<p style="text-align:center;color:#fda4af;font-size:13px;margin-top:20px;">' + L().connError + '</p>';
+      }
+    }
+
+    function renderSearchResults() {
+      const box = document.getElementById('searchResults');
+      if (!searchBundle) return;
+      const d = L();
+      const localTracks = searchBundle.local_tracks || [];
+      const onlineTracks = searchBundle.online_tracks || [];
+      const artists = searchBundle.online_artists || [];
+      const albums = searchBundle.online_albums || [];
+      const totalSongs = localTracks.length + onlineTracks.length;
+
+      // Actualizar chips de filtro
+      searchFilterChips.style.display = 'flex';
+      document.getElementById('chipSearchAll').textContent = d.searchAll;
+      document.getElementById('chipSearchArtists').textContent = d.searchArtists(artists.length);
+      document.getElementById('chipSearchSongs').textContent = d.searchSongs(totalSongs);
+      document.getElementById('chipSearchAlbums').textContent = d.searchAlbums(albums.length);
+      document.querySelectorAll('#searchFilterChips .chip').forEach((x) => {
+        x.classList.toggle('active', x.dataset.stab === searchFilterTab);
+      });
+
+      box.innerHTML = '';
+
+      if (searchBundle.online_error) {
+        const errCard = document.createElement('div');
+        errCard.className = 'glass-card';
+        errCard.style.borderColor = 'rgba(251,191,36,0.45)';
+        errCard.style.display = 'flex';
+        errCard.style.alignItems = 'center';
+        errCard.style.justifyContent = 'space-between';
+        errCard.style.gap = '10px';
+        const errTxt = document.createElement('span');
+        errTxt.style.fontSize = '12px';
+        errTxt.style.color = '#fde68a';
+        errTxt.textContent = d.onlineSearchErr;
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'mini-pill';
+        retryBtn.textContent = d.retry;
+        retryBtn.onclick = () => runMobileSearch(searchBundle.query);
+        errCard.appendChild(errTxt);
+        errCard.appendChild(retryBtn);
+        box.appendChild(errCard);
+      }
+
+      const showArtists = (searchFilterTab === 'all' || searchFilterTab === 'artists') && artists.length > 0;
+      const showSongs = (searchFilterTab === 'all' || searchFilterTab === 'songs') && totalSongs > 0;
+      const showAlbums = (searchFilterTab === 'all' || searchFilterTab === 'albums') && albums.length > 0;
+      const cur = activeTrack();
+
+      if (showArtists) {
+        const h = document.createElement('div');
+        h.className = 'sec-title';
+        h.textContent = d.secArtists;
+        box.appendChild(h);
+        const slice = searchFilterTab === 'all' ? artists.slice(0, 5) : artists;
+        slice.forEach((a) => box.appendChild(makeArtistRow(a)));
+      }
+
+      if (showSongs && localTracks.length > 0) {
+        const h = document.createElement('div');
+        h.className = 'sec-title';
+        h.textContent = d.secLocalSongs(localTracks.length);
+        box.appendChild(h);
+        localTracks.forEach((tr, i) => box.appendChild(makeTrackRow(tr, localTracks, i, cur && cur.id === tr.id)));
+      }
+
+      if (showSongs && onlineTracks.length > 0) {
+        const h = document.createElement('div');
+        h.className = 'sec-title';
+        h.textContent = d.secOnlineSongs(onlineTracks.length);
+        box.appendChild(h);
+        onlineTracks.forEach((tr, i) => box.appendChild(makeTrackRow(tr, onlineTracks, i, cur && cur.id === tr.id)));
+      }
+
+      if (showAlbums) {
+        const h = document.createElement('div');
+        h.className = 'sec-title';
+        h.textContent = d.secAlbums;
+        box.appendChild(h);
+        const slice = searchFilterTab === 'all' ? albums.slice(0, 6) : albums;
+        slice.forEach((al) => box.appendChild(makeAlbumRow(al)));
+      }
+
+      if (!showArtists && !showSongs && !showAlbums) {
+        const empty = document.createElement('div');
+        empty.style.textAlign = 'center';
+        empty.style.padding = '28px 12px';
+        const p = document.createElement('p');
+        p.style.margin = '0 0 10px';
+        p.style.fontSize = '13px';
+        p.style.color = 'rgba(255,255,255,0.68)';
+        p.textContent = d.searchNoMatch(searchBundle.query || '');
+        const clr = document.createElement('button');
+        clr.type = 'button';
+        clr.className = 'mini-pill';
+        clr.textContent = d.searchClear;
+        clr.onclick = clearMobileSearch;
+        empty.appendChild(p);
+        empty.appendChild(clr);
+        box.appendChild(empty);
+      }
+    }
+
+    searchInputEl.addEventListener('input', (e) => {
+      const q = e.target.value.trim();
+      updateSearchClearBtn();
+      clearTimeout(searchTimer);
+      if (!q) {
+        clearMobileSearch();
+        return;
+      }
+      searchTimer = setTimeout(() => runMobileSearch(q), 320);
+    });
+    searchInputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        clearTimeout(searchTimer);
+        searchInputEl.blur();
+        runMobileSearch(searchInputEl.value);
+      }
+    });
+
+    // Dictado por Voz (Web Speech API configurado en inglés en-US para reconocer música y artistas)
+    const btnVoiceMic = document.getElementById('btnVoiceMic');
+    const voiceBanner = document.getElementById('voiceBanner');
+    const voiceStatusText = document.getElementById('voiceStatusText');
+    const voiceInterimEl = document.getElementById('voiceInterim');
+    const voiceActionsRow = document.getElementById('voiceActionsRow');
+    const voiceRecDot = document.getElementById('voiceRecDot');
+    const searchBoxEl = document.getElementById('searchBox');
+
+    function showVoiceNotice(message, actionsHtml = null) {
+      voiceBanner.classList.remove('hidden');
+      voiceBanner.classList.add('info-mode');
+      voiceRecDot.style.display = 'none';
+      voiceStatusText.textContent = L().navSearch;
+      voiceInterimEl.textContent = message;
+      document.getElementById('btnVoiceStop').textContent = L().voiceClose;
+      voiceActionsRow.innerHTML = '';
+      if (actionsHtml) voiceActionsRow.appendChild(actionsHtml);
+    }
+
+    function hideVoiceBanner() {
+      voiceBanner.classList.add('hidden');
+      voiceBanner.classList.remove('info-mode');
+      voiceInterimEl.textContent = '';
+      voiceActionsRow.innerHTML = '';
+    }
+
+    function stopVoiceRecognition(silent = false) {
+      isListeningVoice = false;
+      btnVoiceMic.classList.remove('listening');
+      searchBoxEl.classList.remove('voice-active');
+      if (speechRec) {
+        const r = speechRec;
+        speechRec = null;
+        try { r.onresult = null; r.onerror = null; r.onend = null; r.abort(); } catch {}
+      }
+      if (!silent) hideVoiceBanner();
+    }
+
+    function startVoiceRecognition() {
+      const d = L();
+      if (!window.isSecureContext) {
+        const link = document.createElement('a');
+        link.className = 'mini-pill active';
+        link.href = 'https://' + location.hostname + ':5281/' + (TOKEN ? '?t=' + encodeURIComponent(TOKEN) : '');
+        link.textContent = d.voiceOpenHttps;
+        showVoiceNotice(d.voiceNeedHttps, link);
+        return;
+      }
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        showVoiceNotice(d.voiceUnsupported);
+        return;
+      }
+      if (isListeningVoice) {
+        stopVoiceRecognition(false);
+        return;
+      }
+
+      voiceCapturedText = '';
+      isListeningVoice = true;
+      btnVoiceMic.classList.add('listening');
+      searchBoxEl.classList.add('voice-active');
+      voiceBanner.classList.remove('hidden', 'info-mode');
+      voiceRecDot.style.display = 'inline-block';
+      voiceStatusText.textContent = d.voiceListening;
+      voiceInterimEl.textContent = d.voiceSpeakPrompt;
+      document.getElementById('btnVoiceStop').textContent = d.voiceStop;
+      voiceActionsRow.innerHTML = '';
+
+      const rec = new SR();
+      speechRec = rec;
+      rec.lang = 'en-US';
+      rec.interimResults = true;
+      rec.maxAlternatives = 3;
+      rec.continuous = false;
+
+      let committed = false;
+      const commitTranscript = (txt) => {
+        const clean = String(txt || '').trim();
+        if (!clean || committed) return;
+        committed = true;
+        stopVoiceRecognition(false);
+        searchInputEl.value = clean;
+        updateSearchClearBtn();
+        searchFilterTab = 'all';
+        showToast(L().voiceRecognized(clean));
+        runMobileSearch(clean);
+      };
+
+      rec.onresult = (ev) => {
+        let finalStr = '';
+        let interimStr = '';
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const res = ev.results[i];
+          const text = (res[0] && res[0].transcript) ? res[0].transcript : '';
+          if (res.isFinal) finalStr += text + ' ';
+          else interimStr += text + ' ';
+        }
+        const live = (finalStr || interimStr).trim();
+        if (live) {
+          voiceCapturedText = live;
+          voiceInterimEl.textContent = '"' + live + '"';
+          searchInputEl.value = live;
+          updateSearchClearBtn();
+        }
+        if (finalStr.trim()) {
+          commitTranscript(finalStr.trim());
+        }
+      };
+
+      rec.onerror = (ev) => {
+        const code = ev && ev.error ? ev.error : '';
+        stopVoiceRecognition(true);
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          showVoiceNotice(L().voicePermDenied);
+        } else if (code === 'no-speech') {
+          showVoiceNotice(L().voiceNoSpeech);
+        } else if (code === 'aborted') {
+          hideVoiceBanner();
+        } else {
+          showVoiceNotice(L().voiceErrGeneric);
+        }
+      };
+
+      rec.onend = () => {
+        if (!committed && voiceCapturedText.trim()) {
+          commitTranscript(voiceCapturedText.trim());
+        } else if (isListeningVoice) {
+          stopVoiceRecognition(false);
+        }
+      };
+
+      try {
+        rec.start();
+      } catch {
+        stopVoiceRecognition(true);
+        showVoiceNotice(L().voiceErrGeneric);
+      }
+    }
+
+    btnVoiceMic.onclick = () => {
+      if (isListeningVoice) stopVoiceRecognition(false);
+      else startVoiceRecognition();
+    };
+    document.getElementById('btnVoiceStop').onclick = () => {
+      if (isListeningVoice) stopVoiceRecognition(false);
+      else hideVoiceBanner();
+    };
 
     // Biblioteca
     document.querySelectorAll('#libTabs .chip').forEach((c) => {
@@ -1536,10 +2762,6 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
 
     function applyState(st) {
       if (!st) return;
-      const prevId = pcState?.current_track?.id || '';
-      pcState = st;
-      pcBaseTime = Number(st.current_time || 0);
-      pcBaseAt = Date.now();
       let langChanged = false;
       if (st.ui_lang === 'es' || st.ui_lang === 'en') {
         if (activeLang !== st.ui_lang) {
@@ -1559,12 +2781,7 @@ pub const MOBILE_CLIENT_HTML: &str = r##"<!doctype html>
       if (Array.isArray(st.favorite_ids)) {
         favSet = new Set(st.favorite_ids);
       }
-      if (mode === 'pc' && st.palette && st.palette.c1) {
-        applyPalette(st.palette.c1, st.palette.c2, st.palette.c3);
-      }
-      const changedTrack = (st.current_track?.id || '') !== prevId;
       renderPlayer();
-      if (mode === 'pc') highlightLyric(changedTrack);
     }
 
     let sse = null;

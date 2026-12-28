@@ -619,6 +619,14 @@ async fn get_mobile_status(state: State<'_, AppState>) -> Result<MobileServerSta
 }
 
 #[tauri::command]
+async fn set_mobile_require_token(
+    state: State<'_, AppState>,
+    require_token: bool,
+) -> Result<MobileServerStatus, String> {
+    Ok(state.mobile.set_require_token(require_token))
+}
+
+#[tauri::command]
 async fn push_mobile_state(state: State<'_, AppState>, desktop_state: MobileDesktopState) -> Result<(), String> {
     state.mobile.push_desktop_state(desktop_state);
     Ok(())
@@ -1149,6 +1157,7 @@ pub fn run() {
             start_mobile_server,
             stop_mobile_server,
             get_mobile_status,
+            set_mobile_require_token,
             push_mobile_state,
             get_discord_status,
             update_discord_config,

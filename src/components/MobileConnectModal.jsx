@@ -16,7 +16,8 @@ export default function MobileConnectModal({
   isStarting,
   onClose,
   onStart,
-  onStop
+  onStop,
+  onToggleRequireToken
 }) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)
@@ -32,7 +33,9 @@ export default function MobileConnectModal({
       activeUrl = status.cert_setup_url || status.mdns_url || status.url
       activeDisplay = `http://${useIp || !status.mdns_active ? status.lan_ip : status.mdns_host}:${status.port}/seguro`
       if (useIp) {
-        activeUrl = `http://${status.lan_ip}:${status.port}/seguro?t=${status.token}`
+        activeUrl = status.require_token
+          ? `http://${status.lan_ip}:${status.port}/seguro?t=${status.token}`
+          : `http://${status.lan_ip}:${status.port}/seguro`
       }
     } else if (activeMode === 'https') {
       activeUrl = useIp ? status.https_ip_url : status.https_url
@@ -200,6 +203,29 @@ export default function MobileConnectModal({
               ? t('mob_use_mdns')
               : t('mob_use_ip', { ip: status.lan_ip })}
           </button>
+        )}
+
+        {/* Modo de acceso: directo solo con enlace (ideal para portar a app) vs token QR */}
+        {status?.running && typeof onToggleRequireToken === 'function' && (
+          <div className="w-full flex items-center justify-between gap-2 px-3.5 py-2 rounded-[14px] bg-black/22 border border-white/16 text-left">
+            <div className="min-w-0">
+              <p className="text-[11.5px] font-bold text-white leading-tight">
+                {status.require_token ? t('mob_auth_token_title') : t('mob_auth_direct_title')}
+              </p>
+              <p className="text-[10.5px] text-white/62 leading-snug mt-0.5">
+                {status.require_token ? t('mob_auth_token_sub') : t('mob_auth_direct_sub')}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onToggleRequireToken(!status.require_token)}
+              className={`px-2.5 py-1 rounded-full text-[10.5px] font-bold border-none cursor-pointer shrink-0 ${
+                status.require_token ? 'bg-white/16 text-white/85' : 'sh-nav-active'
+              }`}
+            >
+              {status.require_token ? t('mob_auth_use_direct') : t('mob_auth_direct_badge')}
+            </button>
+          </div>
         )}
 
         {/* Estado en vivo + botón encender/apagar */}
